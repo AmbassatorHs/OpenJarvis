@@ -22,6 +22,7 @@ from typing import Any, Callable, Dict, List
 from openjarvis.core.registry import ToolRegistry
 from openjarvis.core.types import ToolResult
 from openjarvis.tools._stubs import BaseTool, ToolSpec
+from openjarvis.tools.message_wording import WRITE_IT_YOURSELF
 
 logger = logging.getLogger(__name__)
 
@@ -912,7 +913,8 @@ class GmailSendTool(BaseTool):
                 "final text in `body`. To reply inside an existing conversation "
                 "pass its `thread_id` (from gmail_search_emails); the subject "
                 "then defaults to 'Re: <original subject>'. The user hears the "
-                "recipient, subject and body and must approve before it is sent."
+                "recipient, subject and body and must approve before it is sent. "
+                + WRITE_IT_YOURSELF
             ),
             parameters={
                 "type": "object",
