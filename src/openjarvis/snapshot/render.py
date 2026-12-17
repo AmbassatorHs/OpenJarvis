@@ -152,7 +152,9 @@ def _problem(key: str, state: SourceState, now: datetime) -> str:
 
 
 def render_snapshot(snap: Snapshot, now: datetime, *, stale_minutes: float) -> str:
-    heading = f"## Snapshot (as of {_long_date(now)}, {now:%H:%M})"
+    # No clock time: it would change the prompt every minute and waste the
+    # warmed cache. The user's message carries the current time.
+    heading = f"## Snapshot (as of {_long_date(now)})"
     parts = [
         heading,
         date_labels(now),

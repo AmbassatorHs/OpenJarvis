@@ -522,7 +522,10 @@ def serve(
                     agent._mcp_clients = mcp_clients
                 # Prime the engine's prompt cache so the first chat after a
                 # restart doesn't pay to read the tool schemas.
-                from openjarvis.agents.warmup import warm_up_in_background
+                from openjarvis.agents.warmup import (
+                    keep_snapshot_warm,
+                    warm_up_in_background,
+                )
 
                 warm_up_in_background(agent)
                 if getattr(agent, "_prompt_builder", None) is not None:
@@ -531,7 +534,7 @@ def serve(
                             start_snapshot_service,
                         )
 
-                        start_snapshot_service(config)
+                        keep_snapshot_warm(agent, start_snapshot_service(config))
                     except Exception as snap_exc:
                         logging.getLogger("openjarvis.snapshot").warning(
                             "snapshot service failed to start: %s",

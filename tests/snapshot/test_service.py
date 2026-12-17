@@ -270,3 +270,38 @@ def test_start_snapshot_service_uses_configured_timezone(monkeypatch):
     assert s._timezone == "Asia/Tokyo"
     assert seen[0].tzinfo.key == "Asia/Tokyo"
     assert s._now().tzinfo.key == "Asia/Tokyo"
+
+
+def test_listeners_run_after_each_refresh_and_cannot_stop_the_loop():
+    import threading
+
+    svc = make()
+    heard = threading.Event()
+
+    def broken():
+        raise RuntimeError("listener bug")
+
+    svc.on_refreshed(broken)
+    svc.on_refreshed(heard.set)
+    try:
+        svc.refresh_soon().result(timeout=5)
+        assert heard.wait(5)
+        heard.clear()
+        svc.refresh_soon().result(timeout=5)
+        assert heard.wait(5)
+    finally:
+        svc.stop()
+
+
+def test_listener_added_after_a_refresh_is_told_at_once():
+    s = make()
+    try:
+        s.refresh_soon().result(timeout=5)
+        deadline = time.monotonic() + 5
+        while not s._refreshed and time.monotonic() < deadline:
+            time.sleep(0.01)
+        heard = []
+        s.on_refreshed(lambda: heard.append(True))
+        assert heard
+    finally:
+        s.stop()

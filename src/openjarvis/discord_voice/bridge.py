@@ -742,10 +742,12 @@ class DiscordVoiceBridge:
     def _warm_prompt_cache(self) -> None:
         """Prime llama-server with a call agent's prompt so the first spoken
         question doesn't wait for ~5k tokens of tool schemas to be read."""
-        from openjarvis.agents.warmup import warm_up_in_background
+        from openjarvis.agents.warmup import keep_snapshot_warm, warm_up_in_background
 
         try:
-            warm_up_in_background(self._make_agent(None))
+            agent = self._make_agent(None)
+            warm_up_in_background(agent)
+            keep_snapshot_warm(agent, get_snapshot_service())
         except Exception as exc:
             logger.info("Prompt-cache warm-up skipped: %s", exc)
 

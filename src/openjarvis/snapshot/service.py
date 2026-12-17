@@ -75,6 +75,9 @@ class SnapshotService:
         # email deleted); data from a refresh begun before that is not used
         # to answer tool calls.
         self._changed: dict[str, datetime] = {}
+        # called (on the refresh thread) after each refresh
+        self._listeners: List[Callable[[], Any]] = []
+        self._refreshed = False
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
@@ -117,12 +120,33 @@ class SnapshotService:
                     future.set_result(None)
             if self._stop.is_set():
                 break
+            with self._lock:
+                self._refreshed = True
+                listeners = list(self._listeners)
+            for listener in listeners:
+                self._notify(listener)
             self._wake.wait(interval)
         with self._lock:
             waiters, self._waiters = self._waiters, []
         for future in waiters:
             if not future.done():
                 future.set_result(None)
+
+    def on_refreshed(self, listener: Callable[[], Any]) -> None:
+        """Call ``listener`` after every background refresh, and right away if
+        one has already finished. It must not block: it delays the next one."""
+        with self._lock:
+            self._listeners.append(listener)
+            already = self._refreshed
+        if already:
+            self._notify(listener)
+
+    @staticmethod
+    def _notify(listener: Callable[[], Any]) -> None:
+        try:
+            listener()
+        except Exception as exc:  # noqa: BLE001 - keep the loop alive
+            logger.warning("snapshot listener failed: %s", type(exc).__name__)
 
     # -- refreshing -------------------------------------------------------------
 

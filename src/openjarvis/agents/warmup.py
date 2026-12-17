@@ -37,3 +37,47 @@ def warm_up_in_background(
     thread = threading.Thread(target=_run, name="prompt-warm-up", daemon=True)
     thread.start()
     return thread
+
+
+def keep_snapshot_warm(
+    agent: Any,
+    service: Any,
+    *,
+    sleep: Callable[[float], None] = time.sleep,
+) -> None:
+    """Warm the prompt again whenever the calendar/inbox snapshot changes.
+
+    A new conversation puts the current snapshot text in its system prompt,
+    so without this its first question waits for that text to be read. Runs
+    off the refresh thread, one warm-up at a time, and only when the text
+    differs from the last one warmed.
+    """
+    warm_up = getattr(agent, "warm_up", None)
+    if service is None or not callable(warm_up):
+        return
+
+    warmed: list[str] = []
+    running: list[threading.Thread] = []
+
+    class _WithSnapshot:
+        @staticmethod
+        def warm_up() -> bool:
+            from openjarvis.snapshot.pin import use_snapshot
+
+            text = service.render()
+            with use_snapshot(text):
+                done = bool(warm_up())
+            if done:
+                warmed[:] = [text]
+            return done
+
+    def _refreshed() -> threading.Thread | None:
+        if running and running[0].is_alive():
+            return None
+        if warmed and warmed[0] == service.render():
+            return None
+        thread = warm_up_in_background(_WithSnapshot, sleep=sleep)
+        running[:] = [thread] if thread is not None else []
+        return thread
+
+    service.on_refreshed(_refreshed)

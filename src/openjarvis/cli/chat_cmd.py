@@ -671,7 +671,10 @@ def chat(
                     setattr(agent, "_engine_options", dict(engine_kwargs))
                 if agent is not None:
                     # Prime the engine's prompt cache while the user types.
-                    from openjarvis.agents.warmup import warm_up_in_background
+                    from openjarvis.agents.warmup import (
+                        keep_snapshot_warm,
+                        warm_up_in_background,
+                    )
 
                     warm_up_in_background(agent)
                     try:
@@ -679,7 +682,7 @@ def chat(
                             start_snapshot_service,
                         )
 
-                        start_snapshot_service(config)
+                        keep_snapshot_warm(agent, start_snapshot_service(config))
                     except Exception as snap_exc:
                         logging.getLogger("openjarvis.snapshot").warning(
                             "snapshot service failed to start: %s",

@@ -73,7 +73,7 @@ def test_date_labels_on_sunday():
 def test_ok_snapshot_lists_events_and_mail():
     snap = Snapshot(_cal([DENTIST, BIRTHDAY]), _mail([_header()], total=38))
     text = render_snapshot(snap, NOW, stale_minutes=3)
-    assert text.startswith("## Snapshot (as of Tuesday 15 December 2026, 10:42)")
+    assert text.startswith("## Snapshot (as of Tuesday 15 December 2026)")
     assert (
         "Calendar, today through Sunday 27 December (complete for that range):" in text
     )
@@ -270,3 +270,12 @@ def test_final_mask_leaves_fixed_text_alone():
     cal.failing_since = NOW.replace(minute=40)
     text = render_snapshot(Snapshot(cal, _mail([_header()])), NOW, stale_minutes=3)
     assert mask_text(text) == text
+
+
+def test_unchanged_data_renders_the_same_text_a_few_minutes_later():
+    """The warmed prompt must still match when the user asks minutes later."""
+    snap = Snapshot(_cal([]), _mail([_header()]))
+    later = NOW + timedelta(minutes=5)
+    assert render_snapshot(snap, NOW, stale_minutes=3) == render_snapshot(
+        snap, later, stale_minutes=3
+    )
