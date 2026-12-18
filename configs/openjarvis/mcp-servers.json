@@ -1,0 +1,14 @@
+[
+  {
+    "name": "textbee",
+    "command": "textbee-mcp",
+    "args": [],
+    "include_tools": [
+      "get_messages",
+      "list_conversations",
+      "get_conversation",
+      "count_unread_conversations"
+    ],
+    "untrusted_output": true
+  }
+]

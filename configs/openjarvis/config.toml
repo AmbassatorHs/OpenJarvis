@@ -35,7 +35,7 @@ db_path = "~/.openjarvis/memory.db"
 
 [tools.mcp]
 enabled = true
-
+servers = "mcp-servers.json"
 # ═══════════════════════════════════════════════════════════════
 # PILLAR 4: Engine — The Inference Runtime
 # ═══════════════════════════════════════════════════════════════
@@ -122,3 +122,6 @@ db_path = "~/.openjarvis/traces.db"
 host = "127.0.0.1"
 port = 8000
 agent = "native_openhands"
+
+[sms]
+sim_slot = 1
