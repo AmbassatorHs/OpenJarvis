@@ -27,6 +27,18 @@ from openjarvis.tools._stubs import BaseTool
 
 logger = logging.getLogger(__name__)
 
+# Sent when the tool turns run out, so the model answers from what it found.
+_WRAP_UP_PROMPT = (
+    "You have used all your tool steps for this request. Do not call any "
+    "more tools. Using only what you found above, give the user your best "
+    "answer now. If something is still missing, say briefly what."
+)
+# Only if even the wrap-up produced no words.
+_NO_ANSWER_REPLY = (
+    "Sorry, I couldn't put an answer together for that. Could you ask it another way?"
+)
+_TOOL_CALL_MARKUP = re.compile(r"<tool_call>.*?(?:</tool_call>|$)", re.DOTALL)
+
 
 def _protocol_marker_view(text: str) -> str:
     """Mask fenced THOUGHT/INPUT examples without changing character offsets."""
@@ -147,6 +159,27 @@ class OrchestratorAgent(ToolUsingAgent):
             ),
             success=False,
         )
+
+    def _wrap_up(
+        self, messages: list[Message], openai_tools: Optional[list] = None
+    ) -> str:
+        """One last call, tools off, asking for an answer from the results.
+
+        The tool schemas stay in the request (with ``tool_choice="none"``)
+        so the prompt still matches the server's cache and only the new
+        instruction has to be read. Returns "" if the model gave no words.
+        """
+        messages.append(Message(role=Role.USER, content=_WRAP_UP_PROMPT))
+        gen_kwargs: dict[str, Any] = {}
+        if openai_tools:
+            gen_kwargs = {"tools": openai_tools, "tool_choice": "none"}
+        try:
+            result = self._generate_with_room(messages, **gen_kwargs)
+        except Exception as exc:  # the loop's own results are still useful
+            logger.warning("Wrap-up answer failed: %s", exc)
+            return ""
+        text = self._strip_think_tags(result.get("content", "") or "")
+        return _TOOL_CALL_MARKUP.sub("", text).strip()
 
     def _check_tool_allowed(self, tc: ToolCall) -> Optional[ToolResult]:
         """Call before_tool_call hook if set.
@@ -281,8 +314,14 @@ class OrchestratorAgent(ToolUsingAgent):
                 turns=turns,
             )
 
-        # Max turns exceeded
-        return self._max_turns_result(all_tool_results, turns)
+        # Out of tool turns: answer from what was found rather than giving up.
+        final = self._wrap_up(messages)
+        parsed = self._parse_structured_response(final) if final else None
+        if parsed and parsed["final_answer"]:
+            final = parsed["final_answer"]
+        return self._max_turns_result(
+            all_tool_results, turns, content=final or _NO_ANSWER_REPLY
+        )
 
     def _normalize_structured_tool_input(
         self,
@@ -595,11 +634,13 @@ class OrchestratorAgent(ToolUsingAgent):
                         )
                     )
 
-        # Max turns exceeded
-        final_content = self._strip_think_tags(content) if content else ""
+        # Out of tool turns: answer from what was found rather than giving up.
+        final_content = self._wrap_up(messages, openai_tools)
+        if not final_content and content:
+            final_content = self._strip_think_tags(content)
         self._emit_turn_end(turns=turns, max_turns_exceeded=True)
         return AgentResult(
-            content=final_content or "Maximum turns reached without a final answer.",
+            content=final_content or _NO_ANSWER_REPLY,
             tool_results=all_tool_results,
             turns=turns,
             metadata={

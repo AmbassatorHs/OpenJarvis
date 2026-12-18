@@ -26,6 +26,31 @@ logger = logging.getLogger(__name__)
 _ALLOWED_ENGINE_OPTION_KEYS = frozenset({"num_ctx", "num_gpu"})
 # Largest budget a truncated-thinking retry may ask for.
 _RETRY_MAX_TOKENS_CEILING = 8192
+# When the context window fills, older tool results keep this many characters.
+_TOOL_RESULT_KEEP_CHARS = 600
+
+
+def _shorten_old_tool_results(messages: list) -> bool:
+    """Cut every tool result but the latest to its first few hundred chars.
+
+    Changes *messages* in place and returns whether anything got shorter.
+    """
+    tool_idx = [i for i, m in enumerate(messages) if m.role == Role.TOOL]
+    changed = False
+    for i in tool_idx[:-1]:
+        msg = messages[i]
+        text = msg.content or ""
+        if len(text) <= _TOOL_RESULT_KEEP_CHARS:
+            continue
+        messages[i] = Message(
+            role=Role.TOOL,
+            content=text[:_TOOL_RESULT_KEEP_CHARS]
+            + "\n[... rest removed to fit the context window]",
+            tool_call_id=msg.tool_call_id,
+            name=msg.name,
+        )
+        changed = True
+    return changed
 
 
 @dataclass(slots=True)
@@ -319,9 +344,7 @@ class BaseAgent(ABC):
         reply = current_reply()
         if reply is not None:
             reply.new_response()
-        sink = (
-            engine_text_sink(reply.feed) if reply is not None else nullcontext()
-        )
+        sink = engine_text_sink(reply.feed) if reply is not None else nullcontext()
         with sink:
             result = self._engine.generate(
                 messages,
@@ -412,6 +435,12 @@ class BaseAgent(ABC):
         not carried over, so they start thinking again and hit the cap again.
         Retrying the same request (same tools) with twice the room, up to
         ``_RETRY_MAX_TOKENS_CEILING``, lets the thought finish.
+
+        When the reply stopped *before* its budget, the model's context
+        window filled up instead: a bigger budget cannot help (llama.cpp
+        stops at the same wall). Then the older tool results are shortened
+        in place to make room and the request is retried once with the same
+        budget; with nothing to shorten there is no retry.
         """
         result = self._generate(messages, **extra_kwargs)
         if (
@@ -419,6 +448,22 @@ class BaseAgent(ABC):
             and not (result.get("content") or "").strip()
             and not result.get("tool_calls")
         ):
+            budget = extra_kwargs.get("max_tokens", self._max_tokens)
+            used = (result.get("usage") or {}).get("completion_tokens") or 0
+            if budget and 0 < used < budget:
+                if not _shorten_old_tool_results(messages):
+                    logger.warning(
+                        "Context window full after %d tokens of thinking; "
+                        "nothing left to shorten",
+                        used,
+                    )
+                    return result
+                logger.warning(
+                    "Context window full after %d tokens of thinking; "
+                    "shortened older tool results and retrying",
+                    used,
+                )
+                return self._generate(messages, **extra_kwargs)
             room = min(self._max_tokens * 2, _RETRY_MAX_TOKENS_CEILING)
             logger.info(
                 "Reply ran out of tokens while thinking; retrying with %d", room

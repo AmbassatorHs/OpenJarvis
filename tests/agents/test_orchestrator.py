@@ -1097,6 +1097,116 @@ class TestOrchestratorTruncatedThinking:
         agent.run("q")
         assert engine.generate.call_args_list[1].kwargs["max_tokens"] == 8192
 
+    def test_context_full_trims_old_tool_results_instead_of_bigger_budget(self):
+        """Stopping short of the budget means the context, not the budget, ran
+        out: a bigger budget cannot help, so make room by shortening the older
+        tool results and retry with the same budget."""
+        big = "note line\n" * 400
+        tool_call = {
+            "content": "",
+            "tool_calls": [
+                {"id": "c1", "name": "calculator", "arguments": '{"expression":"1"}'}
+            ],
+            "usage": {"completion_tokens": 20},
+            "finish_reason": "tool_calls",
+        }
+        engine = MagicMock()
+        engine.engine_id = "mock"
+        engine.generate.side_effect = [
+            tool_call,
+            {**tool_call, "tool_calls": [{**tool_call["tool_calls"][0], "id": "c2"}]},
+            # Context filled after 900 of 1024 tokens of thinking.
+            {
+                "content": "",
+                "usage": {"completion_tokens": 900},
+                "finish_reason": "length",
+            },
+            {
+                "content": "done",
+                "usage": {"completion_tokens": 50},
+                "finish_reason": "stop",
+            },
+        ]
+        calc = _CalculatorStub()
+        calc.execute = MagicMock(
+            return_value=ToolResult(tool_name="calculator", content=big, success=True)
+        )
+        agent = OrchestratorAgent(
+            engine, "m", tools=[calc], temperature=0.7, max_tokens=1024
+        )
+        result = agent.run("q")
+        assert result.content == "done"
+        retry = engine.generate.call_args_list[3]
+        assert retry.kwargs.get("max_tokens", 1024) == 1024
+        tool_msgs = [m for m in retry.args[0] if m.role == Role.TOOL]
+        assert len(tool_msgs[0].content) < len(big)  # older result shortened
+        assert tool_msgs[-1].content == big  # latest result kept whole
+
+    def test_context_full_with_nothing_to_trim_does_not_retry(self):
+        engine = MagicMock()
+        engine.engine_id = "mock"
+        engine.generate.side_effect = [
+            {
+                "content": "",
+                "usage": {"completion_tokens": 900},
+                "finish_reason": "length",
+            },
+            {"content": "never", "usage": {}, "finish_reason": "stop"},
+        ]
+        agent = OrchestratorAgent(
+            engine, "m", tools=[_CalculatorStub()], temperature=0.7, max_tokens=1024
+        )
+        agent.run("q")
+        assert engine.generate.call_count == 1
+
+
+class TestOrchestratorTurnCap:
+    """At the turn cap Jarvis answers from what it found instead of giving up."""
+
+    def _looping_engine(self, final: str) -> MagicMock:
+        loop = {
+            "content": "",
+            "tool_calls": [
+                {"id": "c1", "name": "calculator", "arguments": '{"expression":"1"}'}
+            ],
+            "usage": {},
+            "finish_reason": "tool_calls",
+        }
+        engine = MagicMock()
+        engine.engine_id = "mock"
+        engine.generate.side_effect = [loop, loop, loop] + [
+            {"content": final, "usage": {}, "finish_reason": "stop"}
+        ]
+        return engine
+
+    def test_wrap_up_call_gives_a_real_answer(self):
+        engine = self._looping_engine("Here is what I found.")
+        agent = OrchestratorAgent(engine, "m", tools=[_CalculatorStub()], max_turns=3)
+        result = agent.run("Loop")
+        assert result.content == "Here is what I found."
+        assert "Maximum turns" not in result.content
+        assert result.metadata.get("max_turns_exceeded") is True
+        wrap = engine.generate.call_args_list[3]
+        # Tools stay in the request so the prompt cache still matches,
+        # but the model may not call them.
+        assert wrap.kwargs["tools"]
+        assert wrap.kwargs["tool_choice"] == "none"
+        assert wrap.args[0][-1].role == Role.USER
+
+    def test_wrap_up_strips_think_and_stray_tool_markup(self):
+        engine = self._looping_engine(
+            '<think>hmm</think>Answer.<tool_call>{"name": "x"}</tool_call>'
+        )
+        agent = OrchestratorAgent(engine, "m", tools=[_CalculatorStub()], max_turns=3)
+        assert agent.run("Loop").content == "Answer."
+
+    def test_empty_wrap_up_never_says_maximum_turns(self):
+        engine = self._looping_engine("")
+        agent = OrchestratorAgent(engine, "m", tools=[_CalculatorStub()], max_turns=3)
+        content = agent.run("Loop").content
+        assert content.strip()
+        assert "Maximum turns" not in content
+
 
 # ---------------------------------------------------------------------------
 # Warm-up: prime the engine's prompt cache
