@@ -12,8 +12,10 @@ from openjarvis.presentations.builder import build_odp
 from openjarvis.presentations.deck import (
     Deck,
     Note,
+    Outline,
     PresentationError,
     Slide,
+    Source,
 )
 from openjarvis.presentations.llm import StageLLM
 from openjarvis.presentations.pictures import Commons, choose_picture
@@ -23,9 +25,11 @@ from openjarvis.presentations.research import (
     take_notes,
 )
 from openjarvis.presentations.writing import (
-    copies_source,
+    copied_runs,
+    drop_copied,
     plan_outline,
     review_deck,
+    slide_copied_runs,
     write_slide,
 )
 
@@ -62,8 +66,55 @@ def output_path(title: str, folder: Path) -> Path:
     return path
 
 
-def _slide_text(slide: Slide) -> str:
-    return "\n".join([slide.heading, *slide.bullets, slide.notes])
+def _note_runs(note: Note, source: Source) -> list[str]:
+    runs = [r for point in note.points for r in copied_runs(point, [source])]
+    return list(dict.fromkeys(runs))
+
+
+def _own_notes(llm: StageLLM, topic: str, source: Source) -> Note | None:
+    """Notes on one source with no phrase copied from it (None if unusable).
+
+    Notes that copy a run of words are asked for once more with the copied
+    phrases named; points that still copy are dropped.
+    """
+    try:
+        note = take_notes(llm, topic, source)
+    except PresentationError as exc:
+        logger.warning("Skipping source %s: %s", source.url, exc)
+        return None
+    runs = _note_runs(note, source)
+    if not runs:
+        return note
+    logger.info("Notes on %s copy the page; asking again", source.url)
+    try:
+        note = take_notes(llm, topic, source, avoid=runs)
+    except PresentationError as exc:
+        logger.warning("Retaking notes on %s failed: %s", source.url, exc)
+    points = [p for p in note.points if not copied_runs(p, [source])]
+    return Note(note.source_url, points) if points else None
+
+
+def _own_words(
+    llm: StageLLM,
+    outline: Outline,
+    index: int,
+    slide: Slide,
+    notes: list[Note],
+    sources: list[Source],
+) -> Slide:
+    """Rewrite a slide that copies a source; drop lines that still copy."""
+    runs = slide_copied_runs(slide, sources)
+    if not runs:
+        return slide
+    logger.info("Slide %d is too close to a source; rewriting", index + 1)
+    try:
+        slide = write_slide(llm, outline, index, notes, rewrite=True, avoid=runs)
+    except PresentationError as exc:
+        logger.warning("Rewrite of slide %d failed, keeping it: %s", index + 1, exc)
+    if slide_copied_runs(slide, sources):
+        logger.warning("Slide %d still copies a source; dropping lines", index + 1)
+        slide = drop_copied(slide, sources)
+    return slide
 
 
 def make_presentation(
@@ -100,10 +151,9 @@ def make_presentation(
     report(30, "Taking notes")
     taken: list[Note] = []
     for source in sources:
-        try:
-            taken.append(take_notes(llm, topic, source))
-        except PresentationError as exc:
-            logger.warning("Skipping source %s: %s", source.url, exc)
+        note = _own_notes(llm, topic, source)
+        if note is not None:
+            taken.append(note)
     if not taken:
         raise PresentationError(_NOTHING_FOUND)
 
@@ -124,15 +174,7 @@ def make_presentation(
 
     report(80, "Checking the wording is my own")
     for i, slide in enumerate(written):
-        if copies_source(_slide_text(slide), sources):
-            logger.info("Slide %d is too close to a source; rewriting", i + 1)
-            try:
-                slide = write_slide(llm, outline, i, taken, rewrite=True)
-            except PresentationError as exc:
-                logger.warning("Rewrite of slide %d failed, keeping it: %s", i + 1, exc)
-            if copies_source(_slide_text(slide), sources):
-                logger.warning("Slide %d still close to a source after rewrite", i + 1)
-            written[i] = slide
+        written[i] = _own_words(llm, outline, i, slide, taken, sources)
 
     title = outline.title.strip() or topic
     out = output_path(title, folder)

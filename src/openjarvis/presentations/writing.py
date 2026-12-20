@@ -22,7 +22,15 @@ from openjarvis.presentations.deck import (
     sentences,
 )
 
-__all__ = ["copies_source", "plan_outline", "review_deck", "write_slide"]
+__all__ = [
+    "copied_runs",
+    "copies_source",
+    "drop_copied",
+    "plan_outline",
+    "review_deck",
+    "slide_copied_runs",
+    "write_slide",
+]
 
 logger = logging.getLogger(__name__)
 
@@ -49,18 +57,83 @@ def _words(text: str) -> list[str]:
     return _NON_WORD.sub(" ", text.lower()).split()
 
 
-def copies_source(text: str, sources: list[Source], run: int = 8) -> bool:
-    """True if text shares a run of ``run`` words with any source."""
-    words = _words(text)
+def _copied_spans(words: list[str], sources: list[Source], run: int) -> list[range]:
+    """Word ranges of ``words`` that share a run of ``run`` words with a source."""
     if len(words) < run:
-        return False
-    grams = {tuple(words[i : i + run]) for i in range(len(words) - run + 1)}
+        return []
+    starts: dict[tuple[str, ...], list[int]] = {}
+    for i in range(len(words) - run + 1):
+        starts.setdefault(tuple(words[i : i + run]), []).append(i)
+    hit = [False] * len(words)
     for src in sources:
         sw = _words(src.text)
         for i in range(len(sw) - run + 1):
-            if tuple(sw[i : i + run]) in grams:
-                return True
-    return False
+            for start in starts.get(tuple(sw[i : i + run]), ()):
+                hit[start : start + run] = [True] * run
+    spans: list[range] = []
+    i = 0
+    while i < len(words):
+        if hit[i]:
+            j = i
+            while j < len(words) and hit[j]:
+                j += 1
+            spans.append(range(i, j))
+            i = j
+        else:
+            i += 1
+    return spans
+
+
+def copied_runs(text: str, sources: list[Source], run: int = 8) -> list[str]:
+    """The phrases of ``text`` (lower-cased, no punctuation) that share a run
+    of ``run`` words with any source; overlapping runs are merged."""
+    words = _words(text)
+    return [
+        " ".join(words[r.start : r.stop]) for r in _copied_spans(words, sources, run)
+    ]
+
+
+def copies_source(text: str, sources: list[Source], run: int = 8) -> bool:
+    """True if text shares a run of ``run`` words with any source."""
+    return bool(copied_runs(text, sources, run))
+
+
+def slide_copied_runs(slide: Slide, sources: list[Source]) -> list[str]:
+    """Copied phrases in the heading, each bullet and the notes (each alone)."""
+    runs: list[str] = []
+    for part in (slide.heading, *slide.bullets, slide.notes):
+        runs += copied_runs(part, sources)
+    return list(dict.fromkeys(runs))
+
+
+def _drop_copied_sentences(text: str, sources: list[Source]) -> str:
+    """Remove every sentence of ``text`` that is part of a copied run."""
+    parts = sentences(text)
+    words: list[str] = []
+    owner: list[int] = []
+    for n, sentence in enumerate(parts):
+        sw = _words(sentence)
+        words += sw
+        owner += [n] * len(sw)
+    bad = {owner[i] for span in _copied_spans(words, sources, 8) for i in span}
+    return " ".join(p for n, p in enumerate(parts) if n not in bad)
+
+
+def drop_copied(slide: Slide, sources: list[Source]) -> Slide:
+    """Drop the bullets and note sentences that still contain a copied run.
+
+    The heading stays (cut short if it holds a run itself), so a slide whose
+    bullets all go keeps its heading and its clean notes.
+    """
+    heading = slide.heading
+    if copied_runs(heading, sources):
+        heading = " ".join(heading.split()[:7])
+    return replace(
+        slide,
+        heading=heading,
+        bullets=[b for b in slide.bullets if not copied_runs(b, sources)],
+        notes=_drop_copied_sentences(slide.notes, sources),
+    )
 
 
 def _notes_text(notes: list[Note]) -> str:
@@ -180,8 +253,13 @@ def write_slide(
     notes: list[Note],
     *,
     rewrite: bool = False,
+    avoid: list[str] | None = None,
 ) -> Slide:
-    """Write one slide (index == len(outline.slides) is the closing slide)."""
+    """Write one slide (index == len(outline.slides) is the closing slide).
+
+    ``rewrite`` asks for fresh wording; ``avoid`` lists the copied phrases the
+    new version must not use.
+    """
     plan = outline.closing if index >= len(outline.slides) else outline.slides[index]
     system = (
         "You write one slide of a presentation for an audience, working from "
@@ -201,6 +279,10 @@ def write_slide(
             "\nSome lines were too close to a source. Rewrite every line in "
             "your own words."
         )
+        if avoid:
+            system += " Do not use these phrases: " + "; ".join(
+                f'"{phrase}"' for phrase in avoid[:10]
+            )
     user = (
         f"The planned deck:\n{_outline_text(outline)}\n\n"
         f"Write slide {index + 1}: heading '{plan.heading}'. "

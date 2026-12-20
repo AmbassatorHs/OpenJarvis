@@ -127,3 +127,11 @@ def test_bad_notes_reply_is_retried_once():
     with pytest.raises(PresentationError, match="notes step failed"):
         take_notes(llm, "t", Source("u", "t", "x"))
     assert len(llm.calls) == 2
+
+
+def test_take_notes_avoid_lists_copied_phrases():
+    llm = FakeLLM({"points": ["p"]})
+    take_notes(llm, "t", Source("u", "T", "x"), avoid=["a copied phrase here"])
+    assert '"a copied phrase here"' in llm.calls[0][1] + llm.calls[0][2]
+    take_notes(llm, "t", Source("u", "T", "x"))
+    assert "a copied phrase here" not in llm.calls[1][1] + llm.calls[1][2]

@@ -17,9 +17,12 @@ from openjarvis.presentations.deck import (
 from openjarvis.presentations.llm import StageLLM
 from openjarvis.presentations.research import take_notes
 from openjarvis.presentations.writing import (
+    copied_runs,
     copies_source,
+    drop_copied,
     plan_outline,
     review_deck,
+    slide_copied_runs,
     write_slide,
 )
 
@@ -287,3 +290,72 @@ def test_review_keeps_old_notes_when_reviewed_notes_are_too_short():
     assert [s.heading for s in got] == ["A2", "B2"]
     assert got[0].notes == old_notes
     assert got[1].notes == "New one. New two. New three."
+
+
+SOURCE_TEXT = (
+    "Scientists agree that the burning of fossil fuels is the main driver of "
+    "the recent warming of the planet, and sea levels keep rising each year."
+)
+
+
+def test_copied_runs_returns_merged_matching_phrases():
+    src = [Source("u", "t", SOURCE_TEXT)]
+    text = (
+        "We know that the burning of fossil fuels is the main driver of the "
+        "recent change. Also, sea levels keep rising each year."
+    )
+    assert copied_runs(text, src) == [
+        "that the burning of fossil fuels is the main driver of the recent"
+    ]
+    assert copies_source(text, src)
+    assert copied_runs("Short text only.", src) == []
+    assert not copies_source("Fossil fuels heat the planet a lot.", src)
+
+
+def test_slide_copied_runs_checks_each_part_separately():
+    src = [Source("u", "t", "alpha beta gamma delta epsilon zeta eta theta")]
+    # The run only exists across the heading/bullet boundary: not a copy.
+    slide = Slide("alpha beta gamma delta", ["epsilon zeta eta theta"], "n", [])
+    assert slide_copied_runs(slide, src) == []
+    slide = Slide("H", ["x alpha beta gamma delta epsilon zeta eta theta"], "n", [])
+    assert slide_copied_runs(slide, src) == [
+        "alpha beta gamma delta epsilon zeta eta theta"
+    ]
+
+
+def test_drop_copied_removes_offending_bullets_and_note_sentences():
+    src = [Source("u", "t", SOURCE_TEXT)]
+    copied = "The burning of fossil fuels is the main driver of the recent warming."
+    slide = Slide(
+        "Causes",
+        [copied, "Cars and power plants release most of it."],
+        "Start with a question. " + copied + " Then show the chart.",
+        ["smokestack"],
+    )
+    got = drop_copied(slide, src)
+    assert got.heading == "Causes"
+    assert got.bullets == ["Cars and power plants release most of it."]
+    assert got.notes == "Start with a question. Then show the chart."
+    assert slide_copied_runs(got, src) == []
+
+
+def test_drop_copied_keeps_heading_and_clean_notes_when_all_bullets_go():
+    src = [Source("u", "t", SOURCE_TEXT)]
+    copied = (
+        "Sea levels keep rising each year, as the burning of fossil fuels is "
+        "the main driver."
+    )
+    slide = Slide("Seas", [copied], "Explain it in plain words.", [])
+    got = drop_copied(slide, src)
+    assert got.heading == "Seas"
+    assert got.bullets == []
+    assert got.notes == "Explain it in plain words."
+
+
+def test_rewrite_prompt_lists_phrases_to_avoid():
+    llm = RecordingLLM([_slide_json()])
+    write_slide(
+        llm, _outline(), 0, [], rewrite=True, avoid=["the main driver of the recent"]
+    )
+    assert "too close to a source" in llm.prompts[0]
+    assert '"the main driver of the recent"' in llm.prompts[0]

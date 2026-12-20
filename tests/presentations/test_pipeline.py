@@ -33,21 +33,28 @@ def _slide(heading="H", bullets=("a",), notes="n"):
 
 @pytest.fixture
 def fakes(monkeypatch):
-    state = {"rewrites": [], "writes": [], "queries": 0, "outline_n": None}
+    state = {
+        "rewrites": [],
+        "avoid": [],
+        "writes": [],
+        "queries": 0,
+        "outline_n": None,
+    }
 
     def queries(llm, topic, audience, notes):
         return ["q"]
 
-    def notes_fn(llm, topic, source):
+    def notes_fn(llm, topic, source, avoid=None):
         return Note(source.url, ["point"])
 
     def outline_fn(llm, topic, notes, slides, audience, extra):
         state["outline_n"] = slides
         return _outline(slides)
 
-    def write(llm, outline, index, notes, *, rewrite=False):
+    def write(llm, outline, index, notes, *, rewrite=False, avoid=None):
         if rewrite:
             state["rewrites"].append(index)
+            state["avoid"].append(avoid)
             return _slide("Rewritten", ["fresh"], "fresh")
         state["writes"].append(index)
         if index == 0:
@@ -123,7 +130,50 @@ def test_flagged_slide_rewritten_once(tmp_path, fakes):
     builds = []
     _run(tmp_path, builds, slides=4)
     assert fakes["rewrites"] == [0]
+    assert fakes["avoid"] == [[COPIED]]
     assert builds[0][0]["slides"][0]["heading"] == "Rewritten"
+
+
+def test_still_flagged_after_rewrite_drops_copied_lines(tmp_path, fakes, monkeypatch):
+    original = pipeline.write_slide
+
+    def write(llm, outline, index, notes, *, rewrite=False, avoid=None):
+        if rewrite:
+            return _slide(
+                "Again", [COPIED, "Clean line."], f"Fine start. {COPIED}. Fine end."
+            )
+        return original(llm, outline, index, notes)
+
+    monkeypatch.setattr(pipeline, "write_slide", write)
+    builds = []
+    _run(tmp_path, builds, slides=3)
+    first = builds[0][0]["slides"][0]
+    assert first["heading"] == "Again"
+    assert first["bullets"] == ["Clean line."]
+    assert first["notes"] == "Fine start. Fine end."
+
+
+def test_copied_note_points_reasked_then_dropped(tmp_path, fakes, monkeypatch):
+    asked = []
+
+    def notes_fn(llm, topic, source, avoid=None):
+        asked.append(avoid)
+        if avoid is None:
+            return Note(source.url, [COPIED, "own words"])
+        return Note(source.url, [COPIED + " again", "better words"])
+
+    monkeypatch.setattr(pipeline, "take_notes", notes_fn)
+    seen = []
+    original = pipeline.plan_outline
+
+    def outline_fn(llm, topic, notes, slides, audience, extra):
+        seen.extend(notes)
+        return original(llm, topic, notes, slides, audience, extra)
+
+    monkeypatch.setattr(pipeline, "plan_outline", outline_fn)
+    _run(tmp_path, [], slides=3)
+    assert asked == [None, [COPIED]]
+    assert [n.points for n in seen] == [["better words"]]
 
 
 def test_no_sources_stops_before_writing(tmp_path, fakes, monkeypatch):

@@ -109,8 +109,13 @@ def propose_queries(
     return queries[:5]
 
 
-def take_notes(llm: Any, topic: str, source: Source) -> Note:
-    """Read one source and write down the relevant facts in the model's words."""
+def take_notes(
+    llm: Any, topic: str, source: Source, avoid: list[str] | None = None
+) -> Note:
+    """Read one source and write down the relevant facts in the model's words.
+
+    ``avoid`` lists phrases an earlier attempt copied from the page.
+    """
     system = (
         "You are a researcher taking notes for a presentation. Read the page and "
         "write down only the facts relevant to the topic, each as one short "
@@ -120,6 +125,11 @@ def take_notes(llm: Any, topic: str, source: Source) -> Note:
         "3 to 8 points.\n"
         'Reply with JSON only: {"points": ["...", "..."]}'
     )
+    if avoid:
+        system += (
+            "\nYour last notes copied phrases from the page. Do not use these "
+            "phrases: " + "; ".join(f'"{phrase}"' for phrase in avoid[:10])
+        )
     user = f"Topic: {topic}\n\nPage title: {source.title}\n\nPage text:\n{source.text}"
     points = llm.ask_json(
         "notes",
