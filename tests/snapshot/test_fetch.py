@@ -175,3 +175,50 @@ def test_fetch_inbox_more_pages_is_not_complete(fake_google):
         mid, "Anna <a@example.com>", "Hi", 1765787460000
     )
     assert fetch_inbox(15).listed_all is False
+
+
+def test_fetch_inbox_reads_messages_in_parallel(fake_google):
+    # Serial reads (~0.35 s each) used up most of the 10 s fetch limit, so a
+    # slow moment timed the inbox out. The first three must be in flight at
+    # once: each waits for the others and fails if they never arrive.
+    import threading
+
+    _, responses = fake_google
+    responses["_gmail_api_label"] = {"messagesUnread": 5}
+    responses["_gmail_api_list_messages"] = {
+        "messages": [{"id": f"m{i}"} for i in range(5)]
+    }
+    ms = int(datetime(2026, 12, 15, 8, 31, tzinfo=timezone.utc).timestamp() * 1000)
+    together = threading.Barrier(3, timeout=5)
+
+    def meta(mid):
+        if mid in ("m0", "m1", "m2"):
+            together.wait()
+        return _meta(mid, f"S{mid} <s@example.com>", f"Subject {mid}", ms)
+
+    responses["_gmail_api_get_message_metadata"] = meta
+    data = fetch_inbox(15)
+    # Order stays the listing's order.
+    assert [m["id"] for m in data.messages] == [f"m{i}" for i in range(5)]
+    assert [h.subject for h in data.newest] == [f"Subject m{i}" for i in range(5)]
+
+
+def test_fetch_inbox_parallel_reads_never_back_off(fake_google, monkeypatch):
+    _, responses = fake_google
+    request = httpx.Request("GET", "https://gmail.test/x")
+    monkeypatch.setattr(
+        "openjarvis.connectors.gmail.httpx.get",
+        lambda *a, **k: httpx.Response(429, request=request),
+    )
+    slept = []
+    monkeypatch.setattr("openjarvis.connectors.gmail.time.sleep", slept.append)
+    from openjarvis.connectors.gmail import _gmail_api_get_message_metadata
+
+    responses["_gmail_api_label"] = {"messagesUnread": 2}
+    responses["_gmail_api_list_messages"] = {"messages": [{"id": "a"}, {"id": "b"}]}
+    responses["_gmail_api_get_message_metadata"] = (
+        lambda mid: _gmail_api_get_message_metadata("tok", mid)
+    )
+    with pytest.raises(httpx.HTTPStatusError):
+        fetch_inbox(15)
+    assert slept == []

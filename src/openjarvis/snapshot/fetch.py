@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextvars
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 from openjarvis.prompt.time_context import resolve_timezone
@@ -16,6 +18,10 @@ from openjarvis.snapshot.model import (
 # Most events one calendar listing returns; a snapshot this full may be
 # missing events, so tool calls then go to Google.
 CALENDAR_PAGE = 250
+
+# Unread messages read at once. Each read takes ~0.35 s; one after another,
+# 15 of them used most of the 10 s fetch limit and slow moments timed out.
+INBOX_READERS = 8
 
 
 def calendar_window(now: datetime) -> tuple[datetime, datetime]:
@@ -75,8 +81,22 @@ def fetch_inbox(max_unread: int) -> InboxData:
             max_results=max_unread,
         )
         refs = (listing.get("messages") or [])[:max_unread]
-        for ref in refs:
-            msg = call_with_refresh(_gmail_api_get_message_metadata, path, ref["id"])
+
+        def read(msg_id: str) -> dict:
+            return call_with_refresh(_gmail_api_get_message_metadata, path, msg_id)
+
+        # Each read runs in a copy of this context, so the no-wait retry
+        # budget above still applies in the worker threads.
+        with ThreadPoolExecutor(
+            max_workers=max(1, min(INBOX_READERS, len(refs))),
+            thread_name_prefix="openjarvis-snapshot-inbox",
+        ) as pool:
+            futures = [
+                pool.submit(contextvars.copy_context().run, read, ref["id"])
+                for ref in refs
+            ]
+            fetched = [future.result() for future in futures]
+        for msg in fetched:
             messages.append(msg)
             headers = {
                 h.get("name", "").lower(): h.get("value", "")
