@@ -17,12 +17,16 @@ from openjarvis.core.registry import ToolRegistry
 from openjarvis.core.types import ToolResult
 from openjarvis.engine._discovery import get_engine
 from openjarvis.presentations import PresentationError
-from openjarvis.presentations.pipeline import Result, make_presentation
+from openjarvis.presentations.pipeline import (
+    DEFAULT_FOLDER,
+    Result,
+    make_presentation,
+)
 from openjarvis.tools._stubs import BaseTool, ToolSpec
 
 logger = logging.getLogger(__name__)
 
-_OUTPUT_DIR = Path("~/Documents/Presentations").expanduser()
+_OUTPUT_DIR = DEFAULT_FOLDER
 _NO_ENGINE = (
     "The language model isn't running, so I can't make the presentation right now."
 )
@@ -54,9 +58,10 @@ def _default_runner(topic: str, **kwargs: Any) -> Result:
     def fetch(url: str) -> str:
         return WebSearchTool._fetch_url(url, max_chars=6000)
 
-    return make_presentation(
-        topic, llm=llm, search=search, fetch=fetch, commons=Commons(), **kwargs
-    )
+    with Commons() as commons:
+        return make_presentation(
+            topic, llm=llm, search=search, fetch=fetch, commons=commons, **kwargs
+        )
 
 
 def _shown_path(path: Path) -> str:
@@ -140,17 +145,25 @@ class PresentationCreateTool(BaseTool):
             if value:
                 kwargs[key] = value
 
-        store = self._store or get_activity_store()
-        task = store.start_task(
-            f"Presentation: {topic}",
-            subtitle="Research / writing",
-            source=process_source(),
-        )
+        store: ActivityStore | None = None
+        task = None
+        try:
+            store = self._store or get_activity_store()
+            task = store.start_task(
+                f"Presentation: {topic}",
+                subtitle="Research / writing",
+                source=process_source(),
+            )
+        except Exception:  # noqa: BLE001
+            logger.warning("No dashboard task for the presentation", exc_info=True)
 
         def progress(percent: int, step: str) -> None:
-            store.update_task(task.id, progress=percent, step=step)
+            if store is not None and task is not None:
+                store.update_task(task.id, progress=percent, step=step)
 
         def finish(status: str, summary: str) -> None:
+            if store is None or task is None:
+                return
             try:
                 store.update_task(task.id, status=status, summary=summary)
             except Exception:  # noqa: BLE001

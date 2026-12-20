@@ -145,3 +145,72 @@ def test_registered_and_capabilities() -> None:
     caps = canonical_tool_capabilities(PresentationCreateTool())
     assert "file:write" in caps and "network:fetch" in caps
     assert "system:admin" not in caps
+
+
+def test_dashboard_failure_does_not_stop_the_job(tmp_path) -> None:
+    class BrokenStore:
+        def start_task(self, *a, **k):
+            raise RuntimeError("database is locked")
+
+        def update_task(self, *a, **k):
+            raise AssertionError("no task to update")
+
+    def runner(topic, **kw):
+        kw["progress"](50, "Writing")
+        return _result(tmp_path)
+
+    res = PresentationCreateTool(runner=runner, store=BrokenStore()).execute(topic="x")
+    assert res.success
+
+
+def test_output_dir_is_the_pipeline_folder() -> None:
+    from openjarvis.presentations import pipeline
+    from openjarvis.tools import presentation_tool
+
+    assert presentation_tool._OUTPUT_DIR is pipeline.DEFAULT_FOLDER
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_default_runner_closes_commons(monkeypatch, fails) -> None:
+    from openjarvis.presentations import pictures
+    from openjarvis.tools import presentation_tool
+
+    made = []
+
+    class FakeCommons:
+        def __init__(self):
+            self.closed = False
+            made.append(self)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self.close()
+
+        def close(self):
+            self.closed = True
+
+    def run(topic, **kw):
+        assert kw["commons"] is made[0] and not made[0].closed
+        if fails:
+            raise PresentationError("nope")
+        return Result(Path("/tmp/x.odp"), "X", 3, 0)
+
+    config = type(
+        "C",
+        (),
+        {"intelligence": type("I", (), {"default_model": "m", "max_tokens": 4096})()},
+    )()
+    monkeypatch.setattr(pictures, "Commons", FakeCommons)
+    monkeypatch.setattr(presentation_tool, "load_config", lambda: config)
+    monkeypatch.setattr(
+        presentation_tool, "get_engine", lambda *a, **k: ("x", object())
+    )
+    monkeypatch.setattr(presentation_tool, "make_presentation", run)
+    if fails:
+        with pytest.raises(PresentationError):
+            presentation_tool._default_runner("t")
+    else:
+        presentation_tool._default_runner("t")
+    assert made and made[0].closed

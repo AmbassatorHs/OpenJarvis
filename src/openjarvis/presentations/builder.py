@@ -6,7 +6,6 @@ Impress work happens in a separate script run by the system Python.
 
 from __future__ import annotations
 
-import functools
 import json
 import os
 import shutil
@@ -26,9 +25,18 @@ _PROFILE_PREFIX = "ojpres-profile-"
 _STOP_GRACE_SECONDS = 20
 
 
-@functools.cache
+_found_uno_python: str | None = None  # cached once found; a miss is retried
+
+
 def find_uno_python() -> str | None:
     """Return a Python interpreter that can ``import uno``, or None."""
+    global _found_uno_python
+    if _found_uno_python is None:
+        _found_uno_python = _probe_uno_python()
+    return _found_uno_python
+
+
+def _probe_uno_python() -> str | None:
     candidate = os.environ.get(UNO_PYTHON_ENV) or DEFAULT_UNO_PYTHON
     if not Path(candidate).exists():
         return None
@@ -115,6 +123,21 @@ def _clean_recorded_soffice(record_path: Path) -> None:
     record_path.unlink(missing_ok=True)
 
 
+def _publish(tmp_out: Path, out_path: Path) -> None:
+    """Move the built file into place, never replacing a file already there."""
+    try:
+        os.link(tmp_out, out_path)  # fails if out_path exists, atomically
+    except FileExistsError:
+        raise _fail(f"{out_path.name} already exists") from None
+    except OSError:
+        # No hard links on this file system: check, then rename.
+        if out_path.exists():
+            raise _fail(f"{out_path.name} already exists") from None
+        os.replace(tmp_out, out_path)
+        return
+    tmp_out.unlink(missing_ok=True)
+
+
 def build_odp(
     spec: dict, out_path: Path, work_dir: Path, *, timeout: float = 180
 ) -> Path:
@@ -161,7 +184,7 @@ def build_odp(
             lines = [line for line in (stderr or "").splitlines() if line.strip()]
             detail = lines[-1].strip() if lines else f"exit code {proc.returncode}"
             raise _fail(detail)
-        os.replace(tmp_out, out_path)
+        _publish(tmp_out, out_path)
     finally:
         _clean_recorded_soffice(record_path)
         tmp_out.unlink(missing_ok=True)

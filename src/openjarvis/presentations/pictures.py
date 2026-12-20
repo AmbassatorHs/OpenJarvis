@@ -20,10 +20,12 @@ logger = logging.getLogger(__name__)
 USER_AGENT = "OpenJarvis-presentations/0.1 (https://github.com/open-jarvis/OpenJarvis)"
 ACTION_API = "https://commons.wikimedia.org/w/api.php"
 REST_API = "https://api.wikimedia.org/core/v1/commons/search/page"
+UPLOAD_PREFIX = "https://upload.wikimedia.org/"  # the only place pictures come from
 RETRY_SLEEPS = (2, 4, 8)
 BUSY_CODES = {"cirrussearch-too-busy-error"}
 MIMES = {"image/jpeg", "image/png", "image/svg+xml"}
 MAX_BYTES = 15 * 1024 * 1024
+MAX_REDIRECTS = 3
 TIMEOUT = 30.0
 _TAGS = re.compile(r"<[^>]*>")
 _ALLOWED = re.compile(
@@ -74,11 +76,23 @@ class Commons:
         client: httpx.Client | None = None,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
+        self._owns_client = client is None
         self._client = client or httpx.Client(timeout=TIMEOUT, follow_redirects=True)
         self._sleep = sleep
         # True after a candidates() call whose every Commons request failed with
         # a network error or "too busy" (lets the caller stop trying).
         self.unreachable = False
+
+    def close(self) -> None:
+        """Close the HTTP client if this object created it."""
+        if self._owns_client:
+            self._client.close()
+
+    def __enter__(self) -> Commons:
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self.close()
 
     def _get(self, url: str, params: dict[str, Any]) -> httpx.Response:
         return self._client.get(
@@ -165,7 +179,8 @@ class Commons:
                 thumb = info.get("thumburl")
                 if (
                     info.get("mime") not in MIMES
-                    or not thumb
+                    or not isinstance(thumb, str)
+                    or not thumb.startswith(UPLOAD_PREFIX)
                     or not _licence_ok(licence)
                 ):
                     continue
@@ -211,9 +226,40 @@ class Commons:
         self.unreachable = bool(queries) and not reached
         return []
 
+    def _fetch_to(self, url: str, path: Path) -> None:
+        """Stream ``url`` into ``path``, following redirects on the upload host."""
+        for _ in range(MAX_REDIRECTS + 1):
+            with self._client.stream(
+                "GET",
+                url,
+                headers={"User-Agent": USER_AGENT},
+                timeout=TIMEOUT,
+                follow_redirects=False,
+            ) as resp:
+                if resp.is_redirect:
+                    url = str(resp.url.join(resp.headers.get("location", "")))
+                    if not url.startswith(UPLOAD_PREFIX):
+                        raise _off_upload()
+                    continue
+                resp.raise_for_status()
+                size = 0
+                with path.open("wb") as fh:
+                    for chunk in resp.iter_bytes():
+                        size += len(chunk)
+                        if size > MAX_BYTES:
+                            raise PresentationError("picture too large")
+                        fh.write(chunk)
+                return
+        raise PresentationError("too many redirects for the picture")
+
     def download(self, candidate: dict, dest_dir: Path) -> Path:
-        """Download the candidate's 1280 px thumbnail into dest_dir."""
+        """Download the candidate's 1280 px thumbnail into dest_dir.
+
+        Only https://upload.wikimedia.org/ is fetched from, also after redirects.
+        """
         url = candidate["thumburl"]
+        if not url.startswith(UPLOAD_PREFIX):
+            raise _off_upload()
         ext = Path(url.split("?")[0]).suffix.lower()
         if not re.fullmatch(r"\.[a-z0-9]{2,5}", ext):
             ext = ".jpg"
@@ -230,18 +276,8 @@ class Commons:
         while path.exists():
             path = dest_dir / f"{stem}-{n}{ext}"
             n += 1
-        size = 0
         try:
-            with self._client.stream(
-                "GET", url, headers={"User-Agent": USER_AGENT}, timeout=TIMEOUT
-            ) as resp:
-                resp.raise_for_status()
-                with path.open("wb") as fh:
-                    for chunk in resp.iter_bytes():
-                        size += len(chunk)
-                        if size > MAX_BYTES:
-                            raise PresentationError("picture too large")
-                        fh.write(chunk)
+            self._fetch_to(url, path)
         except (httpx.HTTPError, PresentationError, OSError):
             path.unlink(missing_ok=True)
             raise
@@ -252,6 +288,10 @@ def _same_name(artist: str, title: str) -> bool:
     """True when the 'artist' is just the file name (no real author known)."""
     name = _EXTENSION.sub("", title.removeprefix("File:"))
     return artist.replace("_", " ").casefold() == name.replace("_", " ").casefold()
+
+
+def _off_upload() -> PresentationError:
+    return PresentationError("picture not on upload.wikimedia.org")
 
 
 def _credit(candidate: dict) -> str:

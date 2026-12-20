@@ -289,3 +289,66 @@ def test_unreachable_flag_only_for_network_or_busy_failures():
     commons = _commons(_handler(["File:a.jpg"], [_info("File:a.jpg")]))
     assert commons.candidates(["x"])
     assert not commons.unreachable
+
+
+def test_thumbnails_off_upload_wikimedia_are_skipped():
+    good, bad = _info("File:a.jpg"), _info("File:b.jpg")
+    bad["imageinfo"][0]["thumburl"] = "https://evil.example/b.jpg"
+    http = _info("File:c.jpg")
+    http["imageinfo"][0]["thumburl"] = "http://upload.wikimedia.org/c.jpg"
+    infos = [good, bad, http]
+    commons = _commons(_handler([i["title"] for i in infos], infos))
+    assert [c["title"] for c in commons.candidates(["x"])] == ["File:a.jpg"]
+
+
+def test_download_refuses_a_redirect_off_upload_wikimedia(tmp_path):
+    seen: list[httpx.Request] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.host == "upload.wikimedia.org":
+            return httpx.Response(302, headers={"location": "https://evil.example/x"})
+        return httpx.Response(200, content=PNG)
+
+    commons = _commons(handle)
+    candidate = {
+        "title": "File:a.jpg",
+        "thumburl": "https://upload.wikimedia.org/thumb/a.jpg",
+    }
+    with pytest.raises(PresentationError, match="upload.wikimedia.org"):
+        commons.download(candidate, tmp_path)
+    assert list(tmp_path.iterdir()) == []
+    with pytest.raises(PresentationError, match="upload.wikimedia.org"):
+        commons.download({**candidate, "thumburl": "https://evil.example/a"}, tmp_path)
+    assert [r.url.host for r in seen] == ["upload.wikimedia.org"]
+
+
+def test_download_follows_a_redirect_on_upload_wikimedia(tmp_path):
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/thumb/a.jpg":
+            return httpx.Response(302, headers={"location": "/thumb/b.jpg"})
+        return httpx.Response(200, content=PNG)
+
+    commons = _commons(handle)
+    candidate = {
+        "title": "File:a.jpg",
+        "thumburl": "https://upload.wikimedia.org/thumb/a.jpg",
+    }
+    assert commons.download(candidate, tmp_path).read_bytes() == PNG
+
+
+def test_close_closes_an_own_client_only():
+    closed = []
+
+    class Client(httpx.Client):
+        def close(self):
+            closed.append(True)
+            super().close()
+
+    given = Client()
+    with Commons(given):
+        pass
+    assert closed == []
+    commons = Commons()
+    commons.close()
+    assert commons._client.is_closed

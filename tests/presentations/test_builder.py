@@ -102,6 +102,51 @@ def test_failed_build_leaves_no_file(monkeypatch, tmp_path):
     assert (tmp_path / "deck.json").exists()
 
 
+def test_never_overwrites_a_file_that_appears_during_the_build(monkeypatch, tmp_path):
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    out = out_dir / "deck.odp"
+    fake = tmp_path / "racing_script.py"
+    fake.write_text(
+        "import os, sys\n"
+        "open(sys.argv[2], 'w').write('new deck')\n"
+        f"open({str(out)!r}, 'w').write('the user file')\n"
+    )
+    monkeypatch.setattr(builder, "SCRIPT_PATH", fake)
+    monkeypatch.setattr(builder, "find_uno_python", lambda: sys.executable)
+    monkeypatch.setattr(builder, "_soffice_path", lambda: "/usr/bin/soffice")
+    with pytest.raises(PresentationError, match="already exists"):
+        builder.build_odp(_spec(), out, tmp_path)
+    assert out.read_text() == "the user file"
+    assert list(out_dir.iterdir()) == [out]
+
+
+def test_successful_fake_build_moves_the_file(monkeypatch, tmp_path):
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    out = out_dir / "deck.odp"
+    fake = tmp_path / "ok_script.py"
+    fake.write_text("import sys\nopen(sys.argv[2], 'w').write('new deck')\n")
+    monkeypatch.setattr(builder, "SCRIPT_PATH", fake)
+    monkeypatch.setattr(builder, "find_uno_python", lambda: sys.executable)
+    monkeypatch.setattr(builder, "_soffice_path", lambda: "/usr/bin/soffice")
+    assert builder.build_odp(_spec(), out, tmp_path) == out
+    assert out.read_text() == "new deck"
+    assert list(out_dir.iterdir()) == [out]
+
+
+def test_find_uno_python_caches_only_success(monkeypatch, tmp_path):
+    fake = tmp_path / "python3"
+    monkeypatch.setenv(builder.UNO_PYTHON_ENV, str(fake))
+    monkeypatch.setattr(builder, "_found_uno_python", None)
+    assert builder.find_uno_python() is None
+    fake.write_text("#!/bin/sh\nexit 0\n")
+    fake.chmod(0o755)
+    assert builder.find_uno_python() == str(fake)
+    fake.unlink()
+    assert builder.find_uno_python() == str(fake)
+
+
 HUNG_SCRIPT = """
 import json, os, signal, subprocess, sys, tempfile, time
 signal.signal(signal.SIGTERM, signal.SIG_IGN)  # hung in a pyuno call
