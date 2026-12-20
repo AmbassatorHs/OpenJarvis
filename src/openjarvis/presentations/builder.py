@@ -20,7 +20,10 @@ SCRIPT_PATH = Path(__file__).with_name("impress_script.py")
 UNO_PYTHON_ENV = "OPENJARVIS_UNO_PYTHON"
 DEFAULT_UNO_PYTHON = "/usr/bin/python3"
 _DROPPED_ENV = ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "PYTHONSTARTUP")
-_STOP_GRACE_SECONDS = 15
+RECORD_NAME = "soffice.json"  # the script records its soffice here, next to the spec
+_PROFILE_PREFIX = "ojpres-profile-"
+# Longer than the script's own clean shutdown (10 s terminate + 5 s kill wait).
+_STOP_GRACE_SECONDS = 20
 
 
 @functools.cache
@@ -61,7 +64,7 @@ def _fail(detail: str) -> PresentationError:
 
 
 def _stop(proc: subprocess.Popen) -> None:
-    """Stop the script and its soffice: SIGTERM lets the script clean up."""
+    """Stop the script: SIGTERM lets it shut its soffice down, then SIGKILL."""
     for sig in (signal.SIGTERM, signal.SIGKILL):
         try:
             os.killpg(proc.pid, sig)
@@ -72,6 +75,44 @@ def _stop(proc: subprocess.Popen) -> None:
             return
         except subprocess.TimeoutExpired:
             continue
+
+
+def _pids_using_profile(profile: str) -> list[int]:
+    """Pids whose command line names this exact soffice profile."""
+    marker = f"-env:UserInstallation=file://{profile}".encode()
+    found = []
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            args = (entry / "cmdline").read_bytes().split(b"\0")
+        except OSError:
+            continue
+        if marker in args:
+            found.append(int(entry.name))
+    return found
+
+
+def _clean_recorded_soffice(record_path: Path) -> None:
+    """Kill a soffice the script left behind and delete its profile.
+
+    Only processes started with the recorded throwaway profile are touched, so
+    a LibreOffice the user has open is never killed.
+    """
+    try:
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+        profile = str(record["profile"])
+    except (OSError, ValueError, KeyError, TypeError):
+        record_path.unlink(missing_ok=True)
+        return
+    if Path(profile).name.startswith(_PROFILE_PREFIX):
+        for pid in _pids_using_profile(profile):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+        shutil.rmtree(profile, ignore_errors=True)
+    record_path.unlink(missing_ok=True)
 
 
 def build_odp(
@@ -89,6 +130,8 @@ def build_odp(
     work_dir.mkdir(parents=True, exist_ok=True)
     spec_path = work_dir / "deck.json"
     spec_path.write_text(json.dumps(spec, ensure_ascii=False), encoding="utf-8")
+    record_path = work_dir / RECORD_NAME
+    _clean_recorded_soffice(record_path)  # a run killed earlier may have left one
     tmp_out = out_path.with_name(f".{out_path.stem}.{os.getpid()}.part.odp")
 
     try:
@@ -111,11 +154,15 @@ def build_odp(
         except subprocess.TimeoutExpired:
             _stop(proc)
             raise _fail(f"it took longer than {timeout:g} seconds") from None
+        except BaseException:
+            _stop(proc)
+            raise
         if proc.returncode != 0 or not tmp_out.is_file():
             lines = [line for line in (stderr or "").splitlines() if line.strip()]
             detail = lines[-1].strip() if lines else f"exit code {proc.returncode}"
             raise _fail(detail)
         os.replace(tmp_out, out_path)
     finally:
+        _clean_recorded_soffice(record_path)
         tmp_out.unlink(missing_ok=True)
     return out_path

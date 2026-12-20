@@ -32,6 +32,9 @@ TEXT_SHARE = 0.55  # outliner width share when the slide has a picture
 GAP = 500  # 5 mm, in 1/100 mm
 CREDIT_HEIGHT = 900  # room for two lines of 10 pt text
 CREDIT_POINTS = 10.0
+RECORD_NAME = "soffice.json"  # read by builder.py to clean up after a hang
+TERMINATE_WAIT = 10  # seconds; builder.py waits longer than this + KILL_WAIT
+KILL_WAIT = 5
 
 
 class Stopped(BaseException):
@@ -53,7 +56,8 @@ def _prop(name: str, value: Any) -> Any:
 class Office:
     """A private headless soffice, always shut down and cleaned up on exit."""
 
-    def __init__(self) -> None:
+    def __init__(self, record_path: str | None = None) -> None:
+        self.record_path = record_path
         self.profile: str | None = None
         self.proc: subprocess.Popen | None = None
         self.desktop: Any = None
@@ -78,6 +82,7 @@ class Office:
         if soffice is None:
             raise RuntimeError("the soffice program was not found")
         self.profile = tempfile.mkdtemp(prefix="ojpres-profile-")
+        self._record()  # before soffice starts, so a hang is always covered
         pipe = f"ojpres_{os.getpid()}"
         self.proc = subprocess.Popen(
             [
@@ -94,6 +99,7 @@ class Office:
             stderr=subprocess.DEVNULL,
             start_new_session=True,
         )
+        self._record()
         local = uno.getComponentContext()
         resolver = local.ServiceManager.createInstanceWithContext(
             "com.sun.star.bridge.UnoUrlResolver", local
@@ -114,6 +120,16 @@ class Office:
             "com.sun.star.frame.Desktop", self.ctx
         )
 
+    def _record(self) -> None:
+        """Write the profile and soffice group to the record file, atomically."""
+        if not self.record_path:
+            return
+        data = {"profile": self.profile, "pgid": self.proc.pid if self.proc else None}
+        tmp = f"{self.record_path}.tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        os.replace(tmp, self.record_path)
+
     def close(self) -> None:
         """Shut soffice down (killing it if needed) and delete the profile."""
         signal.signal(signal.SIGTERM, signal.SIG_IGN)  # finish cleaning up first
@@ -122,13 +138,18 @@ class Office:
                 if self.desktop is not None:
                     try:
                         self.desktop.terminate()
-                        self.proc.wait(timeout=20)
+                        self.proc.wait(timeout=TERMINATE_WAIT)
                     except BaseException:
                         pass
                 _kill_group(self.proc)  # whatever is still running
         finally:
             if self.profile:
                 shutil.rmtree(self.profile, ignore_errors=True)
+            if self.record_path:
+                try:
+                    os.remove(self.record_path)
+                except OSError:
+                    pass
 
 
 def _kill_group(proc: subprocess.Popen) -> None:
@@ -137,7 +158,7 @@ def _kill_group(proc: subprocess.Popen) -> None:
     except (ProcessLookupError, PermissionError):
         pass
     try:
-        proc.wait(timeout=10)
+        proc.wait(timeout=KILL_WAIT)
     except Exception:
         pass
 
@@ -283,13 +304,13 @@ def _content_slide(doc: Any, ctx: Any, master: Any, slide: dict) -> Any:
     return page
 
 
-def build(spec: dict, out_path: str) -> None:
+def build(spec: dict, out_path: str, record_path: str | None = None) -> None:
     """Build the whole deck from ``spec`` and save it to ``out_path``."""
     import uno
 
     if not os.path.isfile(TEMPLATE):
         raise RuntimeError(f"template not found: {TEMPLATE}")
-    with Office() as office:
+    with Office(record_path) as office:
         doc = office.desktop.loadComponentFromURL(
             uno.systemPathToFileUrl(TEMPLATE),
             "_blank",
@@ -355,7 +376,8 @@ def main(argv: list[str]) -> int:
     try:
         with open(argv[1], encoding="utf-8") as fh:
             spec = json.load(fh)
-        build(spec, argv[2])
+        record = os.path.join(os.path.dirname(os.path.abspath(argv[1])), RECORD_NAME)
+        build(spec, argv[2], record)
     except BaseException as exc:  # one line, whatever went wrong
         print(f"impress_script: {_one_line(exc)}", file=sys.stderr)
         return 2

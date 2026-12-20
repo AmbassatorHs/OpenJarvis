@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 import struct
+import subprocess
 import sys
+import time
 import zipfile
 import zlib
 from pathlib import Path
@@ -99,6 +102,79 @@ def test_failed_build_leaves_no_file(monkeypatch, tmp_path):
     assert (tmp_path / "deck.json").exists()
 
 
+HUNG_SCRIPT = """
+import json, os, signal, subprocess, sys, tempfile, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)  # hung in a pyuno call
+work = os.path.dirname(os.path.abspath(sys.argv[1]))
+profile = tempfile.mkdtemp(prefix="ojpres-profile-", dir=work)
+sleeper = subprocess.Popen(
+    [sys.executable, "-c", "import time; time.sleep(300)",
+     "-env:UserInstallation=file://" + profile],
+    start_new_session=True,
+)
+with open(os.path.join(work, "soffice.json"), "w") as fh:
+    json.dump({"profile": profile, "pgid": sleeper.pid}, fh)
+with open(os.path.join(work, "sleeper.txt"), "w") as fh:
+    json.dump({"pid": sleeper.pid, "profile": profile}, fh)
+time.sleep(300)
+"""
+
+
+def _gone(pid: int, wait: float = 5.0) -> bool:
+    """True once ``pid`` no longer exists (or is only a zombie)."""
+    deadline = time.monotonic() + wait
+    while time.monotonic() < deadline:
+        try:
+            state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+        except (FileNotFoundError, ProcessLookupError):
+            return True
+        if state == "Z":
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def _run_hung(monkeypatch, tmp_path: Path, **kwargs) -> dict:
+    fake = tmp_path / "hung_script.py"
+    fake.write_text(HUNG_SCRIPT)
+    monkeypatch.setattr(builder, "SCRIPT_PATH", fake)
+    monkeypatch.setattr(builder, "find_uno_python", lambda: sys.executable)
+    monkeypatch.setattr(builder, "_soffice_path", lambda: "/usr/bin/soffice")
+    monkeypatch.setattr(builder, "_STOP_GRACE_SECONDS", 0.5)
+    work = tmp_path / "work"
+    out = tmp_path / "deck.odp"
+    with pytest.raises(**kwargs):
+        builder.build_odp(_spec(), out, work, timeout=3)
+    record = json.loads((work / "sleeper.txt").read_text())
+    assert not out.exists()
+    return record
+
+
+def test_timeout_kills_hung_soffice_and_removes_profile(monkeypatch, tmp_path):
+    record = _run_hung(
+        monkeypatch, tmp_path, expected_exception=PresentationError, match="longer"
+    )
+    assert _gone(record["pid"])
+    assert not Path(record["profile"]).exists()
+    assert not (tmp_path / "work" / "soffice.json").exists()
+
+
+def test_interrupt_also_stops_script_and_soffice(monkeypatch, tmp_path):
+    real_communicate = subprocess.Popen.communicate
+
+    def interrupted(self, *args, **kwargs):
+        try:
+            real_communicate(self, timeout=2)
+        except subprocess.TimeoutExpired:
+            pass
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(subprocess.Popen, "communicate", interrupted)
+    record = _run_hung(monkeypatch, tmp_path, expected_exception=KeyboardInterrupt)
+    assert _gone(record["pid"])
+    assert not Path(record["profile"]).exists()
+
+
 def test_script_env_drops_venv_variables(monkeypatch):
     monkeypatch.setenv("VIRTUAL_ENV", "/venv")
     monkeypatch.setenv("PYTHONPATH", "/venv/lib")
@@ -122,6 +198,7 @@ def test_builds_real_odp(tmp_path):
     result = builder.build_odp(_spec(picture), out, work)
 
     assert result == out
+    assert not (work / builder.RECORD_NAME).exists()
     with zipfile.ZipFile(out) as odp:
         names = odp.namelist()
         content = odp.read("content.xml").decode("utf-8")
