@@ -1,0 +1,70 @@
+"""Tests for StageLLM."""
+
+from __future__ import annotations
+
+import pytest
+
+from openjarvis.engine.streaming import current_engine_sink, engine_text_sink
+from openjarvis.presentations import PresentationError
+from openjarvis.presentations.llm import StageLLM
+
+
+class FakeEngine:
+    def __init__(self, replies):
+        self.replies = list(replies)
+        self.calls = []
+
+    def generate(self, messages, **kwargs):
+        self.calls.append((messages, kwargs))
+        sink = current_engine_sink()
+        if sink is not None:
+            sink("leak")
+        reply = self.replies.pop(0)
+        if isinstance(reply, str):
+            reply = {"content": reply, "finish_reason": "stop"}
+        return reply
+
+
+def test_sends_thinking_on():
+    eng = FakeEngine(['{"a": 1}'])
+    StageLLM(eng, "m").ask_json("plan", "sys", "usr")
+    kwargs = eng.calls[0][1]
+    assert kwargs["chat_template_kwargs"] == {"enable_thinking": True}
+    assert kwargs["max_tokens"] == 8192
+    assert kwargs["model"] == "m"
+
+
+def test_parses_json_inside_fences_and_after_think():
+    eng = FakeEngine(['<think>x</think>\n```json\n{"a":1}\n```'])
+    assert StageLLM(eng, "m").ask_json("plan", "s", "u") == {"a": 1}
+
+
+def test_parses_list_amid_prose():
+    eng = FakeEngine(["Here: [1, 2, 3] done"])
+    assert StageLLM(eng, "m").ask_json("plan", "s", "u") == [1, 2, 3]
+
+
+def test_retries_once_then_fails():
+    eng = FakeEngine([{"content": "", "finish_reason": "length"}, "not json"])
+    with pytest.raises(PresentationError, match="research"):
+        StageLLM(eng, "m").ask_json("research", "s", "u")
+    assert len(eng.calls) == 2
+    assert "Reply with only the JSON." in eng.calls[1][0][-1].content
+
+
+def test_retry_succeeds():
+    eng = FakeEngine(["bad", '{"ok": true}'])
+    assert StageLLM(eng, "m").ask_json("plan", "s", "u") == {"ok": True}
+
+
+def test_length_finish_is_failure_even_with_content():
+    eng = FakeEngine([{"content": '{"a": 1}', "finish_reason": "length"}, '{"a": 2}'])
+    assert StageLLM(eng, "m").ask_json("plan", "s", "u") == {"a": 2}
+
+
+def test_no_text_reaches_reply_sink():
+    seen: list[str] = []
+    eng = FakeEngine(['{"a": 1}'])
+    with engine_text_sink(seen.append):
+        StageLLM(eng, "m").ask_json("plan", "s", "u")
+    assert seen == []

@@ -12,6 +12,7 @@ from openjarvis.presentations.deck import (
     SlidePlan,
     Source,
 )
+from openjarvis.presentations.llm import StageLLM
 
 __all__ = [
     "Deck",
@@ -22,4 +23,5 @@ __all__ = [
     "Slide",
     "SlidePlan",
     "Source",
+    "StageLLM",
 ]
