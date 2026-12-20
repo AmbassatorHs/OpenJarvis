@@ -1,0 +1,169 @@
+"""Tests for the Wikimedia Commons picture search (no real network)."""
+
+from __future__ import annotations
+
+import httpx
+import pytest
+
+from openjarvis.presentations.deck import PresentationError, Slide
+from openjarvis.presentations.pictures import USER_AGENT, Commons, choose_picture
+
+PNG = b"\x89PNG fake image bytes"
+
+
+def _info(
+    title, mime="image/jpeg", licence="CC BY-SA 4.0", artist="<a href='x'>Ann</a>"
+):
+    return {
+        "title": title,
+        "imageinfo": [
+            {
+                "mime": mime,
+                "thumburl": f"https://upload.wikimedia.org/thumb/{title[5:]}.jpg",
+                "extmetadata": {
+                    "LicenseShortName": {"value": licence},
+                    "Artist": {"value": artist},
+                    "ImageDescription": {"value": "<b>A</b> glacier"},
+                },
+            }
+        ],
+    }
+
+
+def _handler(search, infos, seen=None, busy=0):
+    state = {"busy": busy}
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if seen is not None:
+            seen.append(request)
+        url = str(request.url)
+        if request.url.host == "upload.wikimedia.org":
+            return httpx.Response(200, content=PNG)
+        if request.url.host == "api.wikimedia.org":
+            return httpx.Response(200, json={"pages": [{"key": k} for k in search]})
+        params = request.url.params
+        if params.get("list") == "search":
+            if state["busy"] > 0:
+                state["busy"] -= 1
+                return httpx.Response(
+                    200, json={"error": {"code": "cirrussearch-too-busy-error"}}
+                )
+            return httpx.Response(
+                200,
+                json={"query": {"search": [{"title": k} for k in search]}},
+            )
+        assert "imageinfo" in url
+        return httpx.Response(
+            200, json={"query": {"pages": {str(i): p for i, p in enumerate(infos)}}}
+        )
+
+    return handle
+
+
+def _commons(handler, sleeps=None):
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    return Commons(
+        client, sleep=(sleeps.append if sleeps is not None else lambda s: None)
+    )
+
+
+def test_filters_licence_and_mime():
+    infos = [
+        _info("File:a.jpg"),
+        _info("File:b.ogg", mime="application/ogg"),
+        _info("File:c.jpg", licence="All rights reserved"),
+        _info("File:d.jpg", licence="Public domain"),
+        _info("File:e.jpg", licence="CC BY-NC 4.0"),
+    ]
+    commons = _commons(_handler([i["title"] for i in infos], infos))
+    got = commons.candidates(["glacier"])
+    assert [c["licence"] for c in got] == ["CC BY-SA 4.0", "Public domain"]
+    assert got[0]["artist"] == "Ann"
+    assert got[0]["description"] == "A glacier"
+
+
+def test_busy_then_rest_fallback():
+    sleeps: list[float] = []
+    infos = [_info("File:a.jpg")]
+    commons = _commons(_handler(["File:a.jpg", "Category:Ice"], infos, busy=4), sleeps)
+    got = commons.candidates(["glacier"])
+    assert sleeps == [2, 4, 8]
+    assert [c["title"] for c in got] == ["File:a.jpg"]
+
+
+def test_offline_gives_text_only(tmp_path):
+    def boom(request):
+        raise httpx.ConnectError("offline")
+
+    commons = _commons(boom)
+    assert commons.candidates(["x"]) == []
+
+    class LLM:
+        def ask_json(self, *a):
+            raise AssertionError("must not ask the model without candidates")
+
+    slide = Slide("Heading", ["b"], "n", ["x"])
+    assert choose_picture(LLM(), commons, slide, tmp_path) is None
+
+
+def test_user_agent_is_generic():
+    seen: list[httpx.Request] = []
+    commons = _commons(_handler(["File:a.jpg"], [_info("File:a.jpg")], seen))
+    commons.candidates(["x"])
+    assert seen
+    for r in seen:
+        assert r.headers["user-agent"] == USER_AGENT
+    assert "@" not in USER_AGENT
+
+
+def test_model_says_none(tmp_path):
+    seen: list[httpx.Request] = []
+    infos = [_info("File:a.jpg")]
+    commons = _commons(_handler(["File:a.jpg"], infos, seen))
+
+    class LLM:
+        def ask_json(self, stage, system, user):
+            return {"pick": "none"}
+
+    slide = Slide("Heading", ["b"], "n", ["x"])
+    assert choose_picture(LLM(), commons, slide, tmp_path) is None
+    assert not any(r.url.host == "upload.wikimedia.org" for r in seen)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_pick_downloads_with_credit(tmp_path):
+    infos = [_info("File:a.jpg"), _info("File:b.jpg", artist="Bob" * 30)]
+    commons = _commons(_handler([i["title"] for i in infos], infos))
+
+    class LLM:
+        def ask_json(self, stage, system, user):
+            assert "glacier" in user
+            return {"pick": 1}
+
+    slide = Slide("Heading", ["b"], "n", ["x"])
+    pic = choose_picture(LLM(), commons, slide, tmp_path)
+    assert pic is not None
+    assert open(pic.path, "rb").read() == PNG
+    assert pic.credit == f"{'Bob' * 20} · CC BY-SA 4.0 · Wikimedia Commons"
+
+
+@pytest.mark.parametrize("bad", [{"pick": 9}, {"pick": "x"}, {}, [1]])
+def test_invalid_pick_is_none(tmp_path, bad):
+    infos = [_info("File:a.jpg")]
+    commons = _commons(_handler(["File:a.jpg"], infos))
+
+    class LLM:
+        def ask_json(self, *a):
+            return bad
+
+    assert choose_picture(LLM(), commons, Slide("H", [], "n", ["x"]), tmp_path) is None
+
+
+def test_model_error_is_none(tmp_path):
+    commons = _commons(_handler(["File:a.jpg"], [_info("File:a.jpg")]))
+
+    class LLM:
+        def ask_json(self, *a):
+            raise PresentationError("bad json")
+
+    assert choose_picture(LLM(), commons, Slide("H", [], "n", ["x"]), tmp_path) is None
