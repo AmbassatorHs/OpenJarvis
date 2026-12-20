@@ -32,6 +32,10 @@ _ALLOWED = re.compile(
 _NONFREE = re.compile(r"-N[CD]\b", re.I)
 
 
+_FAILURES = (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError)
+MAX_QUERIES = 4
+
+
 class _Busy(Exception):
     """The search service asked us to come back later."""
 
@@ -77,8 +81,12 @@ class Commons:
             if resp.status_code != 429 and resp.status_code < 500:
                 resp.raise_for_status()
                 data = resp.json()
-                if data.get("error", {}).get("code") not in BUSY_CODES:
+                error = data.get("error")
+                code = error.get("code") if isinstance(error, dict) else error
+                if code is None:
                     return [h["title"] for h in data["query"]["search"]]
+                if code not in BUSY_CODES:
+                    raise ValueError(f"search error: {code}")
             if attempt < len(RETRY_SLEEPS):
                 self._sleep(RETRY_SLEEPS[attempt])
         raise _Busy
@@ -90,26 +98,21 @@ class Commons:
         return [k for k in keys if k.startswith("File:")]
 
     def _search(self, query: str, limit: int) -> list[str]:
+        """Search titles (spaces, not underscores); [] on any failure."""
         try:
             titles = self._action_search(query, limit)
             if titles:
-                return titles
-        except (_Busy, httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+                return [t.replace("_", " ") for t in titles]
+        except _FAILURES + (_Busy,) as exc:
             logger.warning("Commons action search failed: %s", exc)
         try:
-            return self._rest_search(query, limit)
-        except (httpx.HTTPError, ValueError, AttributeError, TypeError) as exc:
+            return [t.replace("_", " ") for t in self._rest_search(query, limit)]
+        except _FAILURES as exc:
             logger.warning("Commons REST search failed: %s", exc)
             return []
 
-    def candidates(self, terms: list[str], limit: int = 6) -> list[dict]:
-        """Freely licensed picture candidates for the search terms (never raises)."""
-        query = " ".join(t for t in terms if t).strip()
-        if not query:
-            return []
-        titles = self._search(query, limit)
-        if not titles:
-            return []
+    def _lookup(self, titles: list[str]) -> list[dict]:
+        """Image info for the titles, keeping only usable pictures in order."""
         params = {
             "action": "query",
             "format": "json",
@@ -122,8 +125,8 @@ class Commons:
         try:
             resp = self._get(ACTION_API, params)
             resp.raise_for_status()
-            pages = resp.json()["query"]["pages"].values()
-        except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+            pages = list(resp.json()["query"]["pages"].values())
+        except _FAILURES as exc:
             logger.warning("Commons image info failed: %s", exc)
             return []
         by_title = {}
@@ -139,8 +142,9 @@ class Commons:
                     or not _licence_ok(licence)
                 ):
                     continue
-                by_title[page["title"]] = {
-                    "title": page["title"],
+                title = page["title"].replace("_", " ")
+                by_title[title] = {
+                    "title": title,
                     "description": _clean(
                         meta.get("ImageDescription", {}).get("value", "")
                     ),
@@ -151,6 +155,26 @@ class Commons:
             except (KeyError, IndexError, AttributeError, TypeError):
                 continue
         return [by_title[t] for t in titles if t in by_title]
+
+    def candidates(self, terms: list[str], limit: int = 6) -> list[dict]:
+        """Freely licensed picture candidates for the search terms (never raises).
+
+        Tries all terms together, then each term alone, until one query yields
+        usable pictures (at most MAX_QUERIES queries).
+        """
+        terms = [t.strip() for t in terms if t and t.strip()]
+        queries = [" ".join(terms)] if terms else []
+        if len(terms) > 1:
+            queries += terms
+        queries = list(dict.fromkeys(queries))[:MAX_QUERIES]
+        for query in queries:
+            titles = self._search(query, limit * 3)
+            if not titles:
+                continue
+            found = self._lookup(list(dict.fromkeys(titles)))
+            if found:
+                return found[:limit]
+        return []
 
     def download(self, candidate: dict, dest_dir: Path) -> Path:
         """Download the candidate's 1280 px thumbnail into dest_dir."""

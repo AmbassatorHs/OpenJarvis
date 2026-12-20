@@ -167,3 +167,42 @@ def test_model_error_is_none(tmp_path):
             raise PresentationError("bad json")
 
     assert choose_picture(LLM(), commons, Slide("H", [], "n", ["x"]), tmp_path) is None
+
+
+def test_rest_underscored_keys_match_spaced_titles():
+    info = _info("File:Foo bar.jpg")
+    commons = _commons(_handler(["File:Foo_bar.jpg"], [info], busy=4))
+    got = commons.candidates(["x"])
+    assert [c["title"] for c in got] == ["File:Foo bar.jpg"]
+
+
+def test_relaxes_to_single_term_and_caps_limit():
+    infos = [_info(f"File:p{i}.jpg") for i in range(9)]
+    queries: list[str] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        params = request.url.params
+        if request.url.host == "api.wikimedia.org":
+            return httpx.Response(200, json={"pages": []})
+        if params.get("list") == "search":
+            q = params["srsearch"]
+            queries.append(q)
+            hits = [{"title": i["title"]} for i in infos] if q == "glacier" else []
+            return httpx.Response(200, json={"query": {"search": hits}})
+        return httpx.Response(
+            200, json={"query": {"pages": {str(n): p for n, p in enumerate(infos)}}}
+        )
+
+    got = _commons(handle).candidates(["glacier", "melting", "Alaska"], limit=4)
+    assert queries == ["glacier melting Alaska", "glacier"]
+    assert len(got) == 4
+
+
+@pytest.mark.parametrize("body", [[1, 2], {"error": "x"}, "text"])
+def test_malformed_action_body_never_raises(body):
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.wikimedia.org":
+            return httpx.Response(200, json={"pages": []})
+        return httpx.Response(200, json=body)
+
+    assert _commons(handle).candidates(["x", "y"]) == []
