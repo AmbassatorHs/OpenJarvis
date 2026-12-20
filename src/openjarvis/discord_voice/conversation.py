@@ -17,6 +17,7 @@ from openjarvis.cli._voice_chat import (
     _words,
     is_stop_phrase,
     match_wake_word,
+    spoken_confirmation,
 )
 
 # After "Jarvis" alone, or after Jarvis finishes a reply, speech that starts
@@ -89,8 +90,8 @@ def speakable(text: str) -> str:
 
 
 def confirmation_speech(prompt: str) -> str:
-    spoken = re.sub(r"[{}\[\]'\"_]", " ", prompt)
-    return f"Confirmation needed. {spoken} Say yes to proceed, or no to cancel."
+    """Same as hands-free chat: a tool's arguments are not read out."""
+    return spoken_confirmation(prompt)
 
 
 # Tools come first in this note on purpose: calls run without the model's

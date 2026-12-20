@@ -31,6 +31,7 @@ from openjarvis.discord_voice.conversation import (
     IGNORE,
     WAKE,
     CallConversation,
+    confirmation_speech,
     speakable,
 )
 from openjarvis.discord_voice.credentials import load_token
@@ -384,6 +385,16 @@ def test_follow_up_can_be_turned_off():
 def test_speakable_strips_markdown():
     text = "## Plan\n- **Buy** milk\n- See [docs](https://x.y) and `code`"
     assert speakable(text) == "Plan Buy milk See docs and code"
+
+
+def test_confirmation_speech_leaves_out_tool_arguments():
+    prompt = (
+        "Allow execution of tool 'shell_exec' with args "
+        "{'command': 'pkill -f spotify', 'timeout': 30}?"
+    )
+    assert confirmation_speech(prompt) == (
+        "Confirmation needed. Allow shell exec …? Say yes to proceed, or no to cancel."
+    )
 
 
 # --- bridge conversation loop ---------------------------------------------

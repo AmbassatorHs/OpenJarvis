@@ -442,19 +442,35 @@ def listen_hands_free(
         return command
 
 
+# The generic prompt the tool executor builds for ``requires_confirmation``
+# tools; its arguments (a whole shell command, say) are too long to listen to.
+_TOOL_ARGS_PROMPT = re.compile(
+    r"Allow execution of tool '([^']+)' with args \{.*\}\?", re.DOTALL
+)
+
+
+def spoken_confirmation(prompt: str) -> str:
+    """The approval question as it is read out.
+
+    A tool's arguments become "…": the full prompt is on screen. Questions
+    written for the user (delete, SMS) are read in full.
+    """
+    spoken = _TOOL_ARGS_PROMPT.sub(
+        lambda m: f"Allow {m.group(1).replace('_', ' ')} …?", prompt, count=1
+    )
+    # Quotes and brackets read badly; apostrophes inside words ("I'll") stay.
+    spoken = re.sub(r"[{}\[\]\"_]|(?<!\w)'|'(?!\w)", " ", spoken)
+    return f"Confirmation needed. {spoken} Say yes to proceed, or no to cancel."
+
+
 def confirm_by_voice(prompt: str, console: Any, session: VoiceSession) -> bool:
     """Ask for approval out loud; anything but a clear "yes" denies.
 
-    The full prompt is printed; a readable version of it is spoken so the
-    exact action (for example the shell command) is heard before approving.
+    The full prompt is printed; the spoken question leaves out the tool's
+    arguments (see :func:`spoken_confirmation`).
     """
     console.print(f"[yellow]Confirm:[/yellow] {_terminal_safe_text(prompt)}")
-    spoken = re.sub(r"[{}\[\]'\"_]", " ", prompt)
-    speak(
-        f"Confirmation needed. {spoken} Say yes to proceed, or no to cancel.",
-        console,
-        session,
-    )
+    speak(spoken_confirmation(prompt), console, session)
     console.print("[dim cyan]Listening for yes / no…[/dim cyan]")
     reply = _transcribe_utterance(console, session)
     approved = isinstance(reply, str) and is_affirmative(reply)
@@ -939,6 +955,7 @@ __all__ = [
     "VOICE_EXIT",
     "VoiceSession",
     "confirm_by_voice",
+    "spoken_confirmation",
     "interruption_command",
     "is_affirmative",
     "is_echo",

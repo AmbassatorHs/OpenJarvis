@@ -21,8 +21,10 @@ from openjarvis.cli._voice_chat import (
     match_wake_word,
     speak,
     speak_stream,
+    spoken_confirmation,
 )
 from openjarvis.speech.tts import TTSResult
+from openjarvis.tools.user_approval import COVERS_REST
 
 
 class _Console:
@@ -144,8 +146,33 @@ def test_confirm_by_voice(monkeypatch, texts, recordings, approved):
     session, _, spoken = _session(monkeypatch, texts, recordings=recordings)
     prompt = "Allow execution of tool 'shell_exec' with args {'command': 'ls'}?"
     assert confirm_by_voice(prompt, _Console(), session) is approved
-    # The exact command is read out before approval.
-    assert "ls" in spoken[0] and "{" not in spoken[0]
+    assert spoken[0].startswith("Confirmation needed")
+
+
+def test_confirm_by_voice_shows_the_command_but_does_not_read_it_out(monkeypatch):
+    session, _, spoken = _session(monkeypatch, ["Yes."])
+    console = _Console()
+    command = "pkill -f spotify; flatpak kill com.spotify.Client"
+    prompt = (
+        f"Allow execution of tool 'shell_exec' with args "
+        f"{{'command': '{command}', 'timeout': 30}}?" + COVERS_REST
+    )
+    assert confirm_by_voice(prompt, console, session) is True
+    # The full command is on screen ...
+    assert any(command in m for m in console.messages)
+    # ... while only the tool is spoken, with "…" standing in for the details.
+    assert spoken == [
+        "Confirmation needed. Allow shell exec …?"
+        + COVERS_REST
+        + " Say yes to proceed, or no to cancel."
+    ]
+
+
+def test_spoken_confirmation_keeps_questions_written_for_speech():
+    # Questions written for the user (delete, SMS) are still read in full.
+    assert spoken_confirmation("Delete report.txt?") == (
+        "Confirmation needed. Delete report.txt? Say yes to proceed, or no to cancel."
+    )
 
 
 def test_wake_word_listening_waits_for_speech_without_a_time_limit(monkeypatch):
