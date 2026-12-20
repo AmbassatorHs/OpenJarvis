@@ -267,3 +267,25 @@ def test_credit_unknown_author_when_artist_is_the_file_name(tmp_path):
     pic = choose_picture(LLM(), commons, Slide("H", ["b"], "n", ["x"]), tmp_path)
     assert pic is not None
     assert pic.credit == "Unknown author · CC BY-SA 4.0 · Wikimedia Commons"
+
+
+def test_unreachable_flag_only_for_network_or_busy_failures():
+    def boom(request):
+        raise httpx.ConnectError("offline")
+
+    commons = _commons(boom)
+    assert commons.candidates(["x", "y"]) == []
+    assert commons.unreachable
+
+    def malformed(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.wikimedia.org":
+            return httpx.Response(200, json={"pages": []})
+        return httpx.Response(200, json=[1, 2])
+
+    commons = _commons(malformed)
+    assert commons.candidates(["x"]) == []
+    assert not commons.unreachable
+
+    commons = _commons(_handler(["File:a.jpg"], [_info("File:a.jpg")]))
+    assert commons.candidates(["x"])
+    assert not commons.unreachable

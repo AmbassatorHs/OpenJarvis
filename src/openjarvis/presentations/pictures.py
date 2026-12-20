@@ -76,6 +76,9 @@ class Commons:
     ) -> None:
         self._client = client or httpx.Client(timeout=TIMEOUT, follow_redirects=True)
         self._sleep = sleep
+        # True after a candidates() call whose every Commons request failed with
+        # a network error or "too busy" (lets the caller stop trying).
+        self.unreachable = False
 
     def _get(self, url: str, params: dict[str, Any]) -> httpx.Response:
         return self._client.get(
@@ -112,22 +115,31 @@ class Commons:
         keys = [p.get("key", "") for p in resp.json().get("pages", [])]
         return [k for k in keys if k.startswith("File:")]
 
-    def _search(self, query: str, limit: int) -> list[str]:
-        """Search titles (spaces, not underscores); [] on any failure."""
+    def _search(self, query: str, limit: int) -> list[str] | None:
+        """Search titles (spaces, not underscores); [] on a failure.
+
+        None means both searches failed with network or "too busy" errors.
+        """
+        offline = 0
         try:
             titles = self._action_search(query, limit)
             if titles:
                 return [t.replace("_", " ") for t in titles]
         except _FAILURES + (_Busy,) as exc:
+            offline += isinstance(exc, (httpx.HTTPError, _Busy))
             logger.warning("Commons action search failed: %s", exc)
         try:
             return [t.replace("_", " ") for t in self._rest_search(query, limit)]
         except _FAILURES as exc:
+            offline += isinstance(exc, httpx.HTTPError)
             logger.warning("Commons REST search failed: %s", exc)
-            return []
+            return None if offline == 2 else []
 
-    def _lookup(self, titles: list[str]) -> list[dict]:
-        """Image info for the titles, keeping only usable pictures in order."""
+    def _lookup(self, titles: list[str]) -> list[dict] | None:
+        """Image info for the titles, keeping only usable pictures in order.
+
+        None means the request failed with a network error.
+        """
         params = {
             "action": "query",
             "format": "json",
@@ -143,7 +155,7 @@ class Commons:
             pages = list(resp.json()["query"]["pages"].values())
         except _FAILURES as exc:
             logger.warning("Commons image info failed: %s", exc)
-            return []
+            return None if isinstance(exc, httpx.HTTPError) else []
         by_title = {}
         for page in pages:
             try:
@@ -185,17 +197,18 @@ class Commons:
         if len(terms) > 1:
             queries += terms
         queries = list(dict.fromkeys(queries))[:MAX_QUERIES]
+        reached = False
+        self.unreachable = False
         for query in queries:
             titles = self._search(query, limit * 3)
+            reached = reached or titles is not None
             if not titles:
                 continue
-            found = [
-                c
-                for c in self._lookup(list(dict.fromkeys(titles)))
-                if _language_ok(c["title"], language)
-            ]
+            info = self._lookup(list(dict.fromkeys(titles)))
+            found = [c for c in info or [] if _language_ok(c["title"], language)]
             if found:
                 return found[:limit]
+        self.unreachable = bool(queries) and not reached
         return []
 
     def download(self, candidate: dict, dest_dir: Path) -> Path:

@@ -172,7 +172,7 @@ class PresentationCreateTool(BaseTool):
 
         message = (
             f'Your presentation "{result.title}" is ready: '
-            f"{result.slide_count} slides, {result.pictures} with pictures. "
+            f"{result.slide_count} content slides, {result.pictures} with pictures. "
             f"Saved as {_shown_path(result.path)}."
         )
         finish("completed", message)

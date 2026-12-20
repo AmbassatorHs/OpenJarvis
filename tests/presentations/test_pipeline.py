@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from openjarvis.presentations import pipeline
@@ -105,7 +107,7 @@ def test_full_run_with_fakes(tmp_path, fakes):
     spec, out, work = builds[0]
     assert result.path == out and out.suffix == ".odp"
     assert len(spec["slides"]) == 5
-    assert result.slide_count == 6 and result.pictures == 6
+    assert result.slide_count == 5 and result.pictures == 6
     assert work == tmp_path / ".Warming-files" and work.is_dir()
     assert fakes["languages"] == ["el"] * 6
     assert seen == sorted(seen) and seen[-1] == 100
@@ -119,7 +121,7 @@ def test_review_failure_keeps_written_slides(tmp_path, fakes, monkeypatch):
     builds = []
     result = _run(tmp_path, builds, lambda p, s: None, slides=3)
     assert len(builds[0][0]["slides"]) == 3
-    assert result.slide_count == 4
+    assert result.slide_count == 3
 
 
 def test_slides_clamped(tmp_path, fakes):
@@ -218,7 +220,7 @@ def test_progress_errors_do_not_crash(tmp_path, fakes):
     def boom(p, s):
         raise RuntimeError("x")
 
-    assert _run(tmp_path, [], boom).slide_count == 9
+    assert _run(tmp_path, [], boom).slide_count == 8
 
 
 def test_collision_uses_matching_work_folder(tmp_path, fakes):
@@ -272,3 +274,75 @@ def test_only_sources_with_notes_are_listed(tmp_path, fakes, monkeypatch):
     builds = []
     _run(tmp_path, builds, slides=3)
     assert builds[0][0]["sources"] == ["Kept — a.org"]
+
+
+def test_sources_and_notes_saved_in_work_folder(tmp_path, fakes):
+    builds = []
+    _run(tmp_path, builds, slides=3)
+    work = builds[0][2]
+    sources = json.loads((work / "sources.json").read_text(encoding="utf-8"))
+    notes = json.loads((work / "notes.json").read_text(encoding="utf-8"))
+    assert sources == [
+        {"url": "http://a.org/x", "title": "A", "text": COPIED + " more words"}
+    ]
+    assert notes == [{"source_url": "http://a.org/x", "points": ["point"]}]
+
+
+def test_sources_and_notes_saved_even_if_writing_fails(tmp_path, fakes, monkeypatch):
+    def write(llm, outline, index, notes, *, rewrite=False, avoid=None):
+        raise PresentationError("The slide step failed: no bullets")
+
+    monkeypatch.setattr(pipeline, "write_slide", write)
+    with pytest.raises(PresentationError):
+        _run(tmp_path, [], slides=3)
+    assert (tmp_path / ".Warming-files" / "notes.json").is_file()
+
+
+class Clock:
+    def __init__(self, step):
+        self.now = 0.0
+        self.step = step
+
+    def __call__(self):
+        self.now += self.step
+        return self.now
+
+
+def test_deadline_stops_a_run_that_takes_too_long(tmp_path, fakes):
+    builds = []
+    with pytest.raises(PresentationError, match="It took too long"):
+        _run(tmp_path, builds, slides=3, clock=Clock(120.0))
+    assert builds == []
+
+
+def test_deadline_not_hit_by_a_normal_run(tmp_path, fakes):
+    builds = []
+    _run(tmp_path, builds, slides=3, clock=Clock(1.0))
+    assert builds
+
+
+def test_commons_breaker_stops_after_three_unreachable_slides(
+    tmp_path, fakes, monkeypatch
+):
+    class Offline:
+        unreachable = True
+
+    calls = []
+
+    def picture(llm, commons, slide, dest, language="en"):
+        calls.append(slide.heading)
+        return None
+
+    monkeypatch.setattr(pipeline, "choose_picture", picture)
+    result = pipeline.make_presentation(
+        "global warming",
+        slides=6,
+        llm=object(),
+        search=lambda q: "",
+        fetch=lambda u: "",
+        commons=Offline(),
+        build=lambda spec, out, work: out,
+        folder=tmp_path,
+    )
+    assert len(calls) == 3
+    assert result.pictures == 0

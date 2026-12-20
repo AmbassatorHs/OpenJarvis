@@ -31,7 +31,7 @@ def _result(tmp_path: Path) -> Result:
     return Result(
         path=folder / "Global Warming.odp",
         title="Global Warming",
-        slide_count=11,
+        slide_count=8,
         pictures=6,
     )
 
@@ -57,8 +57,8 @@ def test_success_reports_and_updates_dashboard(store, tmp_path) -> None:
     res = tool.execute(topic="global warming", slides="6", audience="kids")
     assert res.success
     assert res.content == (
-        'Your presentation "Global Warming" is ready: 11 slides, 6 with pictures. '
-        "Saved as Documents/Presentations/Global Warming.odp."
+        'Your presentation "Global Warming" is ready: 8 content slides, 6 with '
+        "pictures. Saved as Documents/Presentations/Global Warming.odp."
     )
     assert seen["slides"] == 6 and seen["audience"] == "kids"
     task = _only_task(store)

@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import re
+import time
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from openjarvis.presentations.builder import build_odp
@@ -39,6 +41,11 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_FOLDER = Path.home() / "Documents" / "Presentations"
 MIN_SLIDES, MAX_SLIDES = 3, 15
+DEADLINE_SECONDS = 25 * 60
+COMMONS_BREAKER = 3  # unreachable picture lookups in a row before giving up
+_TOO_LONG = (
+    "It took too long to make the presentation, so I stopped after {minutes} minutes."
+)
 _NOTHING_FOUND = (
     "I couldn't find anything on the web about that, so I didn't make a deck."
 )
@@ -51,7 +58,7 @@ class Result:
 
     path: Path
     title: str
-    slide_count: int
+    slide_count: int  # content slides, not counting title, closing and sources
     pictures: int
 
 
@@ -117,6 +124,18 @@ def _own_words(
     return slide
 
 
+def _save_research(work_dir: Path, sources: list[Source], notes: list[Note]) -> None:
+    """Keep the sources and notes next to the deck, to diagnose a run later."""
+    for name, items in (("sources.json", sources), ("notes.json", notes)):
+        try:
+            (work_dir / name).write_text(
+                json.dumps([asdict(i) for i in items], ensure_ascii=False, indent=1),
+                encoding="utf-8",
+            )
+        except OSError as exc:
+            logger.warning("Could not save %s: %s", name, exc)
+
+
 def make_presentation(
     topic: str,
     *,
@@ -130,11 +149,20 @@ def make_presentation(
     build: Callable[[dict, Path, Path], Path] = build_odp,
     folder: Path = DEFAULT_FOLDER,
     progress: Callable[[int, str], None] = lambda p, s: None,
+    deadline: float = DEADLINE_SECONDS,
+    clock: Callable[[], float] = time.monotonic,
 ) -> Result:
-    """Research ``topic``, write the slides, add pictures and build the file."""
+    """Research ``topic``, write the slides, add pictures and build the file.
+
+    Stops with PresentationError once ``deadline`` seconds have passed (checked
+    between steps).
+    """
     slides = max(MIN_SLIDES, min(MAX_SLIDES, slides))
+    started = clock()
 
     def report(percent: int, step: str) -> None:
+        if percent < 100 and clock() - started > deadline:
+            raise PresentationError(_TOO_LONG.format(minutes=round(deadline / 60)))
         try:
             progress(percent, step)
         except Exception:  # noqa: BLE001
@@ -148,9 +176,9 @@ def make_presentation(
     if not sources:
         raise PresentationError(_NOTHING_FOUND)
 
-    report(30, "Taking notes")
     taken: list[Note] = []
-    for source in sources:
+    for n, source in enumerate(sources):
+        report(30 + 10 * n // len(sources), f"Taking notes ({n + 1} of {len(sources)})")
         note = _own_notes(llm, topic, source)
         if note is not None:
             taken.append(note)
@@ -160,6 +188,12 @@ def make_presentation(
 
     report(40, "Planning the story")
     outline = plan_outline(llm, topic, taken, slides, audience, notes)
+
+    title = outline.title.strip() or topic
+    out = output_path(title, folder)
+    work_dir = folder / f".{out.stem}-files"
+    work_dir.mkdir(parents=True, exist_ok=True)
+    _save_research(work_dir, sources, taken)
 
     total = len(outline.slides) + 1
     written: list[Slide] = []
@@ -173,21 +207,22 @@ def make_presentation(
     except PresentationError as exc:
         logger.warning("Review failed, keeping the slides as written: %s", exc)
 
-    report(80, "Checking the wording is my own")
     for i, slide in enumerate(written):
+        report(80, "Checking the wording is my own")
         written[i] = _own_words(llm, outline, i, slide, taken, sources)
 
-    title = outline.title.strip() or topic
-    out = output_path(title, folder)
-    work_dir = folder / f".{out.stem}-files"
-    work_dir.mkdir(parents=True, exist_ok=True)
-
+    unreachable = 0
     for i, slide in enumerate(written):
         report(80 + 12 * i // total, f"Finding a picture for slide {i + 1}")
+        if unreachable >= COMMONS_BREAKER:
+            continue  # Commons is down: the rest of the slides stay text-only
         picture = choose_picture(
             llm, commons, slide, work_dir, language=outline.language
         )
         written[i] = replace(slide, picture=picture)
+        unreachable = unreachable + 1 if getattr(commons, "unreachable", False) else 0
+        if unreachable == COMMONS_BREAKER:
+            logger.warning("Wikimedia Commons is unreachable; no more pictures")
 
     deck = Deck(
         title=title,
@@ -204,6 +239,6 @@ def make_presentation(
     return Result(
         path=Path(path),
         title=title,
-        slide_count=len(written),
+        slide_count=len(written) - 1,
         pictures=sum(1 for s in written if s.picture),
     )
