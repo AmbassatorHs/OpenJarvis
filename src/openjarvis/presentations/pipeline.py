@@ -184,7 +184,9 @@ def make_presentation(
 
     for i, slide in enumerate(written):
         report(80 + 12 * i // total, f"Finding a picture for slide {i + 1}")
-        picture = choose_picture(llm, commons, slide, work_dir)
+        picture = choose_picture(
+            llm, commons, slide, work_dir, language=outline.language
+        )
         written[i] = replace(slide, picture=picture)
 
     deck = Deck(

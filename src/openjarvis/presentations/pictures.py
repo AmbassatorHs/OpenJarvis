@@ -30,6 +30,11 @@ _ALLOWED = re.compile(
     r"^(public domain|cc0.*|cc by(?!-n[cd]).*|cc by-sa(?!-n[cd]).*)$", re.I
 )
 _NONFREE = re.compile(r"-N[CD]\b", re.I)
+# A language-variant file such as "Greenhouse-Effect-mr.png" or "Map (de).svg".
+_LANG_SUFFIX = re.compile(
+    r"[-_ (](?P<code>[a-z]{2}(?:-[a-z]{2,4})?)\)?\.(?:svg|png|jpe?g)$", re.I
+)
+_EXTENSION = re.compile(r"\.(?:svg|png|jpe?g|gif|tiff?|webp)$", re.I)
 
 
 _FAILURES = (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError)
@@ -50,6 +55,15 @@ def _clean(text: str, limit: int | None = None) -> str:
 def _licence_ok(licence: str) -> bool:
     """Public domain, CC0, CC BY and CC BY-SA only (no NC/ND variants)."""
     return bool(_ALLOWED.match(licence.strip())) and not _NONFREE.search(licence)
+
+
+def _language_ok(title: str, language: str) -> bool:
+    """False for a language-variant file not in English or the deck's language."""
+    match = _LANG_SUFFIX.search(title)
+    if match is None:
+        return True
+    code = match["code"].lower().split("-")[0]
+    return code in {"en", language.lower().split("-")[0]}
 
 
 class Commons:
@@ -157,11 +171,14 @@ class Commons:
                 continue
         return [by_title[t] for t in titles if t in by_title]
 
-    def candidates(self, terms: list[str], limit: int = 6) -> list[dict]:
+    def candidates(
+        self, terms: list[str], limit: int = 6, language: str = "en"
+    ) -> list[dict]:
         """Freely licensed picture candidates for the search terms (never raises).
 
         Tries all terms together, then each term alone, until one query yields
-        usable pictures (at most MAX_QUERIES queries).
+        usable pictures (at most MAX_QUERIES queries). Language-variant files
+        (e.g. "...-mr.png") are skipped unless in English or ``language``.
         """
         terms = [t.strip() for t in terms if t and t.strip()]
         queries = [" ".join(terms)] if terms else []
@@ -172,7 +189,11 @@ class Commons:
             titles = self._search(query, limit * 3)
             if not titles:
                 continue
-            found = self._lookup(list(dict.fromkeys(titles)))
+            found = [
+                c
+                for c in self._lookup(list(dict.fromkeys(titles)))
+                if _language_ok(c["title"], language)
+            ]
             if found:
                 return found[:limit]
         return []
@@ -214,16 +235,28 @@ class Commons:
         return path
 
 
+def _same_name(artist: str, title: str) -> bool:
+    """True when the 'artist' is just the file name (no real author known)."""
+    name = _EXTENSION.sub("", title.removeprefix("File:"))
+    return artist.replace("_", " ").casefold() == name.replace("_", " ").casefold()
+
+
 def _credit(candidate: dict) -> str:
-    artist = _clean(candidate.get("artist", ""), 60) or "Unknown author"
-    return f"{artist} · {candidate['licence']} · Wikimedia Commons"
+    artist = _clean(candidate.get("artist", ""))
+    if not artist or _same_name(artist, candidate["title"]):
+        artist = "Unknown author"
+    return f"{_clean(artist, 60)} · {candidate['licence']} · Wikimedia Commons"
 
 
 def choose_picture(
-    llm: Any, commons: Commons, slide: Slide, dest_dir: Path
+    llm: Any, commons: Commons, slide: Slide, dest_dir: Path, language: str = "en"
 ) -> Picture | None:
-    """Let the model pick the best fitting picture, or none; never raises."""
-    found = commons.candidates(slide.image_terms)
+    """Let the model pick the best fitting picture, or none; never raises.
+
+    ``language`` is the deck's language code, so labelled diagrams in other
+    languages are skipped or avoided.
+    """
+    found = commons.candidates(slide.image_terms, language=language)
     if not found:
         return None
     listing = "\n".join(
@@ -232,7 +265,9 @@ def choose_picture(
     )
     system = (
         "You choose a picture for one presentation slide. Pick the candidate that "
-        "clearly illustrates the slide's content. If none truly fits, answer none. "
+        "clearly illustrates the slide's content. Prefer photos. Avoid "
+        "diagrams, maps or charts whose labels are not in "
+        f"{language} (the deck's language). If none truly fits, answer none. "
         'Reply with JSON only: {"pick": <index>} or {"pick": "none"}.'
     )
     user = (

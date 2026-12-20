@@ -24,6 +24,7 @@ def _outline(n):
         "Why",
         [SlidePlan(f"S{i}", "p") for i in range(n)],
         SlidePlan("End", "act"),
+        language="el",
     )
 
 
@@ -66,11 +67,12 @@ def fakes(monkeypatch):
     monkeypatch.setattr(pipeline, "plan_outline", outline_fn)
     monkeypatch.setattr(pipeline, "write_slide", write)
     monkeypatch.setattr(pipeline, "review_deck", lambda llm, o, s: s)
-    monkeypatch.setattr(
-        pipeline,
-        "choose_picture",
-        lambda llm, c, s, d: Picture(str(d / "x.jpg"), "credit"),
-    )
+
+    def picture(llm, commons, slide, dest, language="en"):
+        state.setdefault("languages", []).append(language)
+        return Picture(str(dest / "x.jpg"), "credit")
+
+    monkeypatch.setattr(pipeline, "choose_picture", picture)
     monkeypatch.setattr(
         pipeline,
         "gather_sources",
@@ -105,6 +107,7 @@ def test_full_run_with_fakes(tmp_path, fakes):
     assert len(spec["slides"]) == 5
     assert result.slide_count == 6 and result.pictures == 6
     assert work == tmp_path / ".Warming-files" and work.is_dir()
+    assert fakes["languages"] == ["el"] * 6
     assert seen == sorted(seen) and seen[-1] == 100
 
 
@@ -205,7 +208,7 @@ def test_output_path_greek_and_collision(tmp_path):
 
 
 def test_pictures_failing_still_builds(tmp_path, fakes, monkeypatch):
-    monkeypatch.setattr(pipeline, "choose_picture", lambda *a: None)
+    monkeypatch.setattr(pipeline, "choose_picture", lambda *a, **k: None)
     builds = []
     result = _run(tmp_path, builds)
     assert builds and result.pictures == 0

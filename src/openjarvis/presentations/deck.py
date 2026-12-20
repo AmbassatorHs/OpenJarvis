@@ -59,6 +59,7 @@ class Outline:
     slides: list[SlidePlan]
     closing: SlidePlan
     sources_heading: str = "Sources"
+    language: str = "en"  # ISO 639-1 code of the slide text
 
 
 @dataclass

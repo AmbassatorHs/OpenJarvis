@@ -219,3 +219,51 @@ def test_pick_uses_small_thinking_budget(tmp_path):
 
     choose_picture(LLM(), commons, Slide("H", [], "n", ["x"]), tmp_path)
     assert budgets == [200]
+
+
+def test_language_variant_files_are_dropped():
+    names = [
+        "File:Greenhouse-Effect-mr.png",
+        "File:Greenhouse effect.png",
+        "File:Effect (de).svg",
+        "File:Effect-en.svg",
+        "File:Effekt_el.png",
+        "File:Map pt-br.svg",
+    ]
+    infos = [_info(n) for n in names]
+    commons = _commons(_handler(names, infos))
+    got = [c["title"] for c in commons.candidates(["greenhouse"], language="el")]
+    assert got == [
+        "File:Greenhouse effect.png",
+        "File:Effect-en.svg",
+        "File:Effekt el.png",
+    ]
+    got = [c["title"] for c in commons.candidates(["greenhouse"])]
+    assert got == ["File:Greenhouse effect.png", "File:Effect-en.svg"]
+
+
+def test_pick_prompt_prefers_photos_in_the_deck_language(tmp_path):
+    commons = _commons(_handler(["File:a.jpg"], [_info("File:a.jpg")]))
+    prompts = []
+
+    class LLM:
+        def ask_json(self, stage, system, user, **kw):
+            prompts.append(system + user)
+            return {"pick": "none"}
+
+    choose_picture(LLM(), commons, Slide("H", ["b"], "n", ["x"]), tmp_path, "el")
+    assert "Prefer photos" in prompts[0]
+    assert "not in el" in prompts[0]
+
+
+def test_credit_unknown_author_when_artist_is_the_file_name(tmp_path):
+    infos = [_info("File:Glacier melt 2019.jpg", artist="glacier_melt 2019")]
+    commons = _commons(_handler([infos[0]["title"]], infos))
+
+    class LLM:
+        def ask_json(self, *a, **k):
+            return {"pick": 0}
+
+    pic = choose_picture(LLM(), commons, Slide("H", ["b"], "n", ["x"]), tmp_path)
+    assert pic is not None
+    assert pic.credit == "Unknown author · CC BY-SA 4.0 · Wikimedia Commons"

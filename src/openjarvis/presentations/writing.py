@@ -37,6 +37,7 @@ logger = logging.getLogger(__name__)
 OUTLINE_THINKING = 2000
 SLIDE_THINKING = 1000
 REVIEW_THINKING = 1500
+_LANG_CODE = re.compile(r"[a-z]{2}(?:-[a-z]{2,4})?")
 _NON_WORD = re.compile(r"[^\w\s]|_", re.UNICODE)
 _SLIDE_LIMIT = (
     f"At most {MAX_BULLETS} bullets and at most {MAX_WORDS} words on the slide "
@@ -176,7 +177,14 @@ def _outline(data: Any) -> Outline:
         slides=[_plan(p) for p in raw],
         closing=_plan(data.get("closing")),
         sources_heading=_optional_text(data, "sources_heading", "Sources"),
+        language=_language(data.get("language")),
     )
+
+
+def _language(value: Any) -> str:
+    """A language code such as ``el`` or ``pt-br``; ``en`` when unusable."""
+    code = value.strip().lower() if isinstance(value, str) else ""
+    return code if _LANG_CODE.fullmatch(code) else "en"
 
 
 def plan_outline(
@@ -197,9 +205,11 @@ def plan_outline(
         "audience understand and how it leads to the next slide; the closing "
         "slide fits the audience (a takeaway, a call to act, or a "
         "recommendation, not just 'thank you'). Work only from the notes given; "
-        f"{_LANG} Also give the word for 'Sources' in that language.\n"
+        f"{_LANG} Also give the word for 'Sources' in that language, and "
+        "the two-letter ISO 639-1 code of that language (e.g. en, el, de).\n"
         'Reply with JSON only: {"title": "...", "subtitle": "...", '
-        '"sources_heading": "Sources", "slides": [{"heading": "...", '
+        '"sources_heading": "Sources", "language": "en", '
+        '"slides": [{"heading": "...", '
         '"purpose": "..."}], "closing": {"heading": "...", "purpose": "..."}} '
         f"with exactly {slides} entries in slides."
     )

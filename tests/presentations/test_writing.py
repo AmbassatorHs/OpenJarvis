@@ -107,6 +107,7 @@ def test_plan_outline_parses_and_defaults():
     )
     out = plan_outline(llm, "topic", [Note("u", ["x"])], 1, None, None)
     assert out.sources_heading == "Πηγές"
+    assert out.language == "en"
     assert out.slides == [SlidePlan("H1", "P1")]
     assert out.closing == SlidePlan("C", "CP")
 
@@ -359,3 +360,19 @@ def test_rewrite_prompt_lists_phrases_to_avoid():
     )
     assert "too close to a source" in llm.prompts[0]
     assert '"the main driver of the recent"' in llm.prompts[0]
+
+
+@pytest.mark.parametrize(
+    ("given", "expected"), [("el", "el"), (" EL ", "el"), ("Greek", "en"), (3, "en")]
+)
+def test_plan_outline_language(given, expected):
+    reply = {
+        "title": "T",
+        "subtitle": "S",
+        "language": given,
+        "slides": [{"heading": "H", "purpose": "P"}],
+        "closing": {"heading": "C", "purpose": "CP"},
+    }
+    llm = RecordingLLM([reply])
+    assert plan_outline(llm, "t", [], 1, None, None).language == expected
+    assert '"language"' in llm.prompts[0]
