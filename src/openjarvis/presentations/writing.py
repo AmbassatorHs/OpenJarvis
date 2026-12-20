@@ -22,6 +22,9 @@ from openjarvis.presentations.deck import (
 
 __all__ = ["copies_source", "plan_outline", "review_deck", "write_slide"]
 
+OUTLINE_THINKING = 2000
+SLIDE_THINKING = 1000
+REVIEW_THINKING = 1500
 _NON_WORD = re.compile(r"[^\w\s]|_", re.UNICODE)
 _LANG = (
     "Write all slide text, headings and notes in the same language as the "
@@ -99,7 +102,7 @@ def plan_outline(
         + f"Number of content slides: {slides}\n\nResearch notes:\n"
         + _notes_text(notes)
     )
-    data = llm.ask_json("outline", system, user)
+    data = llm.ask_json("outline", system, user, thinking_budget=OUTLINE_THINKING)
     if not isinstance(data, dict):
         raise PresentationError("The outline step gave a malformed outline.")
     raw = data.get("slides")
@@ -175,7 +178,8 @@ def write_slide(
         f"Write slide {index + 1}: heading '{plan.heading}'. "
         f"Purpose: {plan.purpose}\n\nResearch notes:\n{_notes_text(notes)}"
     )
-    return _slide(llm.ask_json("slide", system, user), "slide")
+    reply = llm.ask_json("slide", system, user, thinking_budget=SLIDE_THINKING)
+    return _slide(reply, "slide")
 
 
 def review_deck(llm: Any, outline: Outline, slides: list[Slide]) -> list[Slide]:
@@ -197,7 +201,7 @@ def review_deck(llm: Any, outline: Outline, slides: list[Slide]) -> list[Slide]:
             + f"\nNotes: {s.notes}\nImage terms: {', '.join(s.image_terms)}"
         )
     user = f"The planned deck:\n{_outline_text(outline)}\n\n" + "\n\n".join(parts)
-    data = llm.ask_json("review", system, user)
+    data = llm.ask_json("review", system, user, thinking_budget=REVIEW_THINKING)
     raw = data.get("slides") if isinstance(data, dict) else None
     if not isinstance(raw, list) or len(raw) != len(slides):
         return slides

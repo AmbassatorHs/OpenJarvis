@@ -34,6 +34,25 @@ def test_sends_thinking_on():
     assert kwargs["model"] == "m"
 
 
+def test_thinking_budget_sent_when_given():
+    eng = FakeEngine(['{"a": 1}'])
+    StageLLM(eng, "m").ask_json("plan", "s", "u", thinking_budget=300)
+    kwargs = eng.calls[0][1]
+    assert kwargs["thinking_budget_tokens"] == 300
+    assert kwargs["reasoning_budget_message"] == (
+        "Okay, I have thought enough; now the answer."
+    )
+    assert kwargs["chat_template_kwargs"] == {"enable_thinking": True}
+
+
+def test_no_thinking_budget_sends_neither_key():
+    eng = FakeEngine(['{"a": 1}'])
+    StageLLM(eng, "m").ask_json("plan", "s", "u")
+    kwargs = eng.calls[0][1]
+    assert "thinking_budget_tokens" not in kwargs
+    assert "reasoning_budget_message" not in kwargs
+
+
 def test_parses_json_inside_fences_and_after_think():
     eng = FakeEngine(['<think>x</think>\n```json\n{"a":1}\n```'])
     assert StageLLM(eng, "m").ask_json("plan", "s", "u") == {"a": 1}

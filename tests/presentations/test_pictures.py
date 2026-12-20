@@ -99,7 +99,7 @@ def test_offline_gives_text_only(tmp_path):
     assert commons.candidates(["x"]) == []
 
     class LLM:
-        def ask_json(self, *a):
+        def ask_json(self, *a, **k):
             raise AssertionError("must not ask the model without candidates")
 
     slide = Slide("Heading", ["b"], "n", ["x"])
@@ -122,7 +122,7 @@ def test_model_says_none(tmp_path):
     commons = _commons(_handler(["File:a.jpg"], infos, seen))
 
     class LLM:
-        def ask_json(self, stage, system, user):
+        def ask_json(self, stage, system, user, **kw):
             return {"pick": "none"}
 
     slide = Slide("Heading", ["b"], "n", ["x"])
@@ -136,7 +136,7 @@ def test_pick_downloads_with_credit(tmp_path):
     commons = _commons(_handler([i["title"] for i in infos], infos))
 
     class LLM:
-        def ask_json(self, stage, system, user):
+        def ask_json(self, stage, system, user, **kw):
             assert "glacier" in user
             return {"pick": 1}
 
@@ -153,7 +153,7 @@ def test_invalid_pick_is_none(tmp_path, bad):
     commons = _commons(_handler(["File:a.jpg"], infos))
 
     class LLM:
-        def ask_json(self, *a):
+        def ask_json(self, *a, **k):
             return bad
 
     assert choose_picture(LLM(), commons, Slide("H", [], "n", ["x"]), tmp_path) is None
@@ -163,7 +163,7 @@ def test_model_error_is_none(tmp_path):
     commons = _commons(_handler(["File:a.jpg"], [_info("File:a.jpg")]))
 
     class LLM:
-        def ask_json(self, *a):
+        def ask_json(self, *a, **k):
             raise PresentationError("bad json")
 
     assert choose_picture(LLM(), commons, Slide("H", [], "n", ["x"]), tmp_path) is None
@@ -206,3 +206,16 @@ def test_malformed_action_body_never_raises(body):
         return httpx.Response(200, json=body)
 
     assert _commons(handle).candidates(["x", "y"]) == []
+
+
+def test_pick_uses_small_thinking_budget(tmp_path):
+    commons = _commons(_handler(["File:a.jpg"], [_info("File:a.jpg")]))
+    budgets = []
+
+    class LLM:
+        def ask_json(self, stage, system, user, *, thinking_budget=None):
+            budgets.append(thinking_budget)
+            return {"pick": "none"}
+
+    choose_picture(LLM(), commons, Slide("H", [], "n", ["x"]), tmp_path)
+    assert budgets == [200]

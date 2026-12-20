@@ -17,9 +17,11 @@ class FakeLLM:
     def __init__(self, reply):
         self.reply = reply
         self.calls: list[tuple[str, str, str]] = []
+        self.budgets: list[int | None] = []
 
-    def ask_json(self, stage, system, user):
+    def ask_json(self, stage, system, user, *, thinking_budget=None):
         self.calls.append((stage, system, user))
+        self.budgets.append(thinking_budget)
         return self.reply
 
 
@@ -103,3 +105,10 @@ def test_take_notes_sends_text_and_returns_note():
 def test_take_notes_bad_shape():
     with pytest.raises(PresentationError, match="notes"):
         take_notes(FakeLLM({"points": "nope"}), "t", Source("u", "t", "x"))
+
+
+def test_stage_thinking_budgets():
+    llm = FakeLLM({"queries": ["a"], "points": ["p"]})
+    propose_queries(llm, "t", None, None)
+    take_notes(llm, "t", Source("u", "T", "text"))
+    assert llm.budgets == [400, 600]

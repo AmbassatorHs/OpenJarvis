@@ -34,6 +34,7 @@ _NONFREE = re.compile(r"-N[CD]\b", re.I)
 
 _FAILURES = (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError)
 MAX_QUERIES = 4
+PICTURE_THINKING = 200
 
 
 class _Busy(Exception):
@@ -240,7 +241,7 @@ def choose_picture(
         f"Candidates:\n{listing}"
     )
     try:
-        reply = llm.ask_json("picture", system, user)
+        reply = llm.ask_json("picture", system, user, thinking_budget=PICTURE_THINKING)
     except PresentationError as exc:
         logger.warning("Picture pick failed: %s", exc)
         return None

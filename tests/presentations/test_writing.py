@@ -27,9 +27,11 @@ class RecordingLLM:
     def __init__(self, replies):
         self.replies = list(replies)
         self.prompts: list[str] = []
+        self.budgets: list[int | None] = []
 
-    def ask_json(self, stage, system, user):
+    def ask_json(self, stage, system, user, *, thinking_budget=None):
         self.prompts.append(system + "\n" + user)
+        self.budgets.append(thinking_budget)
         return self.replies.pop(0)
 
 
@@ -162,3 +164,24 @@ def test_outline_and_slides_never_see_raw_text():
     review_deck(llm, outline, [slide])
     assert len(llm.prompts) == 4
     assert all(MARKER not in p for p in llm.prompts)
+
+
+def test_stage_thinking_budgets():
+    outline_reply = {
+        "title": "T",
+        "subtitle": "S",
+        "sources_heading": "Sources",
+        "slides": [{"heading": "H1", "purpose": "P1"}],
+        "closing": {"heading": "C", "purpose": "PC"},
+    }
+    llm = RecordingLLM([outline_reply])
+    plan_outline(llm, "t", [], 1, None, None)
+    assert llm.budgets == [2000]
+
+    llm = RecordingLLM([_slide_json()])
+    write_slide(llm, _outline(), 0, [])
+    assert llm.budgets == [1000]
+
+    llm = RecordingLLM([{"slides": []}])
+    review_deck(llm, _outline(), [Slide("H", ["b"], "n", ["x"])])
+    assert llm.budgets == [1500]

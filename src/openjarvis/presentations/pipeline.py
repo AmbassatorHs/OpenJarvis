@@ -117,7 +117,10 @@ def make_presentation(
         written.append(write_slide(llm, outline, i, taken))
 
     report(75, "Reviewing the deck")
-    written = review_deck(llm, outline, written)
+    try:
+        written = review_deck(llm, outline, written)
+    except PresentationError as exc:
+        logger.warning("Review failed, keeping the slides as written: %s", exc)
 
     report(80, "Checking the wording is my own")
     for i, slide in enumerate(written):

@@ -101,6 +101,17 @@ def test_full_run_with_fakes(tmp_path, fakes):
     assert seen == sorted(seen) and seen[-1] == 100
 
 
+def test_review_failure_keeps_written_slides(tmp_path, fakes, monkeypatch):
+    def boom(llm, outline, slides):
+        raise PresentationError("The review step failed: the model ran out of room")
+
+    monkeypatch.setattr(pipeline, "review_deck", boom)
+    builds = []
+    result = _run(tmp_path, builds, lambda p, s: None, slides=3)
+    assert len(builds[0][0]["slides"]) == 3
+    assert result.slide_count == 4
+
+
 def test_slides_clamped(tmp_path, fakes):
     _run(tmp_path, [], slides=99)
     assert fakes["outline_n"] == 15

@@ -15,6 +15,8 @@ __all__ = ["gather_sources", "parse_search_results", "propose_queries", "take_no
 
 MAX_TEXT = 6000
 MIN_PAGE = 500
+QUERIES_THINKING = 400
+NOTES_THINKING = 600
 _BLOCK = re.compile(
     r"###\s*(?P<title>.*?)\n\s*Source:\s*(?P<url>\S+)\s*\n\s*Summary:\s*(?P<text>.*)",
     re.DOTALL,
@@ -93,7 +95,7 @@ def propose_queries(
     user = f"Topic: {topic}\nAudience: {audience or 'general'}\n" + (
         f"Extra wishes: {notes}\n" if notes else ""
     )
-    data = llm.ask_json("queries", system, user)
+    data = llm.ask_json("queries", system, user, thinking_budget=QUERIES_THINKING)
     return _string_list(data, "queries", "queries")[:5]
 
 
@@ -109,5 +111,5 @@ def take_notes(llm: Any, topic: str, source: Source) -> Note:
         'Reply with JSON only: {"points": ["...", "..."]}'
     )
     user = f"Topic: {topic}\n\nPage title: {source.title}\n\nPage text:\n{source.text}"
-    data = llm.ask_json("notes", system, user)
+    data = llm.ask_json("notes", system, user, thinking_budget=NOTES_THINKING)
     return Note(source.url, _string_list(data, "points", "notes"))
