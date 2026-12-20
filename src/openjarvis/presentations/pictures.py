@@ -20,7 +20,8 @@ logger = logging.getLogger(__name__)
 USER_AGENT = "OpenJarvis-presentations/0.1 (https://github.com/open-jarvis/OpenJarvis)"
 ACTION_API = "https://commons.wikimedia.org/w/api.php"
 REST_API = "https://api.wikimedia.org/core/v1/commons/search/page"
-UPLOAD_PREFIX = "https://upload.wikimedia.org/"  # the only place pictures come from
+# the only places pictures come from (trailing "/" keeps look-alike hosts out)
+PICTURE_PREFIXES = ("https://upload.wikimedia.org/", "https://thumb.wikimedia.org/")
 RETRY_SLEEPS = (2, 4, 8)
 BUSY_CODES = {"cirrussearch-too-busy-error"}
 MIMES = {"image/jpeg", "image/png", "image/svg+xml"}
@@ -180,7 +181,7 @@ class Commons:
                 if (
                     info.get("mime") not in MIMES
                     or not isinstance(thumb, str)
-                    or not thumb.startswith(UPLOAD_PREFIX)
+                    or not thumb.startswith(PICTURE_PREFIXES)
                     or not _licence_ok(licence)
                 ):
                     continue
@@ -238,7 +239,7 @@ class Commons:
             ) as resp:
                 if resp.is_redirect:
                     url = str(resp.url.join(resp.headers.get("location", "")))
-                    if not url.startswith(UPLOAD_PREFIX):
+                    if not url.startswith(PICTURE_PREFIXES):
                         raise _off_upload()
                     continue
                 resp.raise_for_status()
@@ -255,10 +256,11 @@ class Commons:
     def download(self, candidate: dict, dest_dir: Path) -> Path:
         """Download the candidate's 1280 px thumbnail into dest_dir.
 
-        Only https://upload.wikimedia.org/ is fetched from, also after redirects.
+        Only upload.wikimedia.org and thumb.wikimedia.org are fetched from, also
+        after redirects.
         """
         url = candidate["thumburl"]
-        if not url.startswith(UPLOAD_PREFIX):
+        if not url.startswith(PICTURE_PREFIXES):
             raise _off_upload()
         ext = Path(url.split("?")[0]).suffix.lower()
         if not re.fullmatch(r"\.[a-z0-9]{2,5}", ext):

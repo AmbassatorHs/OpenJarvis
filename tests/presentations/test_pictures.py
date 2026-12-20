@@ -352,3 +352,58 @@ def test_close_closes_an_own_client_only():
     commons = Commons()
     commons.close()
     assert commons._client.is_closed
+
+
+THUMB = "https://thumb.wikimedia.org/wikipedia/commons/thumb/a/ab/a.jpg/1280px-a.jpg"
+
+
+def test_thumb_host_thumbnail_is_accepted_and_downloaded(tmp_path):
+    info = _info("File:a.jpg")
+    info["imageinfo"][0]["thumburl"] = THUMB
+    seen: list[httpx.Request] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "thumb.wikimedia.org":
+            seen.append(request)
+            return httpx.Response(200, content=PNG)
+        return _handler(["File:a.jpg"], [info])(request)
+
+    commons = _commons(handle)
+    found = commons.candidates(["x"])
+    assert [c["thumburl"] for c in found] == [THUMB]
+    assert commons.download(found[0], tmp_path).read_bytes() == PNG
+    assert len(seen) == 1
+
+
+@pytest.mark.parametrize(
+    "bad", ["https://thumb.wikimedia.org.evil/x.jpg", "https://example.org/x.jpg"]
+)
+def test_look_alike_and_other_hosts_are_rejected(tmp_path, bad):
+    info = _info("File:a.jpg")
+    info["imageinfo"][0]["thumburl"] = bad
+    commons = _commons(_handler(["File:a.jpg"], [info]))
+    assert commons.candidates(["x"]) == []
+    with pytest.raises(PresentationError):
+        commons.download({"title": "File:a.jpg", "thumburl": bad}, tmp_path)
+
+
+def test_redirect_thumb_to_upload_followed_and_other_host_refused(tmp_path):
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "thumb.wikimedia.org":
+            target = (
+                "https://upload.wikimedia.org/x.jpg"
+                if request.url.path.endswith("ok.jpg")
+                else "https://evil.example/x.jpg"
+            )
+            return httpx.Response(302, headers={"location": target})
+        if request.url.host == "upload.wikimedia.org":
+            return httpx.Response(200, content=PNG)
+        raise AssertionError("fetched an unexpected host")
+
+    commons = _commons(handle)
+    base = "https://thumb.wikimedia.org/wikipedia/commons/thumb/"
+    good = {"title": "File:ok.jpg", "thumburl": base + "ok.jpg"}
+    assert commons.download(good, tmp_path).read_bytes() == PNG
+    bad = {"title": "File:no.jpg", "thumburl": base + "no.jpg"}
+    with pytest.raises(PresentationError):
+        commons.download(bad, tmp_path)

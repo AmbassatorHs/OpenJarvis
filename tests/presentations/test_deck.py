@@ -95,3 +95,17 @@ def test_sources_one_line_per_domain() -> None:
         "Greenhouse effect — britannica.com",
         "ipcc.ch",
     ]
+
+
+def test_source_without_domain_has_no_dangling_dash() -> None:
+    deck = Deck(
+        title="T",
+        subtitle="",
+        slides=[_slide()],
+        closing=_slide(),
+        sources=[
+            Source("", "The Causes of Climate Change", "t"),
+            Source("", "", "t"),
+        ],
+    )
+    assert deck.to_build_spec()["sources"] == ["The Causes of Climate Change"]

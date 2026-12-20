@@ -150,8 +150,12 @@ def _source_lines(sources: list[Source]) -> list[str]:
     lines: dict[str, str] = {}
     for source in sources:
         site = domain(source.url)
-        if site in lines:
-            continue
         title = source.title.strip()
-        lines[site] = site if title in ("", site) else f"{title} — {site}"
+        key = site or title
+        if not key or key in lines:
+            continue
+        if not site or title in ("", site):
+            lines[key] = title or site
+        else:
+            lines[key] = f"{title} — {site}"
     return list(lines.values())
