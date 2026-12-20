@@ -19,10 +19,18 @@ class FakeLLM:
         self.calls: list[tuple[str, str, str]] = []
         self.budgets: list[int | None] = []
 
-    def ask_json(self, stage, system, user, *, thinking_budget=None):
-        self.calls.append((stage, system, user))
-        self.budgets.append(thinking_budget)
-        return self.reply
+    def ask_json(self, stage, system, user, *, thinking_budget=None, validate=None):
+        problem = "no reply"
+        for _ in range(2):
+            self.calls.append((stage, system, user))
+            self.budgets.append(thinking_budget)
+            if validate is None:
+                return self.reply
+            try:
+                return validate(self.reply)
+            except (ValueError, PresentationError) as exc:
+                problem = str(exc)
+        raise PresentationError(f"The {stage} step failed: {problem}")
 
 
 SAMPLE = (
@@ -112,3 +120,10 @@ def test_stage_thinking_budgets():
     propose_queries(llm, "t", None, None)
     take_notes(llm, "t", Source("u", "T", "text"))
     assert llm.budgets == [400, 600]
+
+
+def test_bad_notes_reply_is_retried_once():
+    llm = FakeLLM({"points": []})
+    with pytest.raises(PresentationError, match="notes step failed"):
+        take_notes(llm, "t", Source("u", "t", "x"))
+    assert len(llm.calls) == 2

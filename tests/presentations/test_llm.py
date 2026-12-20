@@ -87,3 +87,27 @@ def test_no_text_reaches_reply_sink():
     with engine_text_sink(seen.append):
         StageLLM(eng, "m").ask_json("plan", "s", "u")
     assert seen == []
+
+
+def test_validation_failure_retries_then_succeeds():
+    eng = FakeEngine(['{"slides": []}', '{"slides": [1]}'])
+
+    def validate(data):
+        if not data["slides"]:
+            raise ValueError("no slides")
+        return len(data["slides"])
+
+    got = StageLLM(eng, "m").ask_json("outline", "s", "u", validate=validate)
+    assert got == 1
+    assert len(eng.calls) == 2
+
+
+def test_validation_failure_twice_names_stage():
+    eng = FakeEngine(['{"a": 1}', '{"a": 2}'])
+
+    def validate(data):
+        raise PresentationError("gave no 'heading'")
+
+    with pytest.raises(PresentationError, match="The slide step failed.*heading"):
+        StageLLM(eng, "m").ask_json("slide", "s", "u", validate=validate)
+    assert len(eng.calls) == 2

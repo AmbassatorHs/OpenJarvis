@@ -9,7 +9,7 @@ import re
 from collections.abc import Callable
 from typing import Any
 
-from openjarvis.presentations.deck import Note, PresentationError, Source
+from openjarvis.presentations.deck import Note, Source
 
 __all__ = ["gather_sources", "parse_search_results", "propose_queries", "take_notes"]
 
@@ -69,15 +69,19 @@ def gather_sources(
     return found
 
 
-def _string_list(data: Any, key: str, stage: str) -> list[str]:
-    """Return ``data[key]`` as a non-empty list of non-empty strings."""
-    value = data.get(key) if isinstance(data, dict) else None
-    if not isinstance(value, list):
-        raise PresentationError(f"The {stage} step gave no '{key}' list.")
-    items = [v.strip() for v in value if isinstance(v, str) and v.strip()]
-    if not items:
-        raise PresentationError(f"The {stage} step gave an empty '{key}' list.")
-    return items
+def _string_list(key: str) -> Callable[[Any], list[str]]:
+    """A validator returning ``data[key]`` as a non-empty list of strings."""
+
+    def validate(data: Any) -> list[str]:
+        value = data.get(key) if isinstance(data, dict) else None
+        if not isinstance(value, list):
+            raise ValueError(f"no '{key}' list")
+        items = [v.strip() for v in value if isinstance(v, str) and v.strip()]
+        if not items:
+            raise ValueError(f"an empty '{key}' list")
+        return items
+
+    return validate
 
 
 def propose_queries(
@@ -95,8 +99,14 @@ def propose_queries(
     user = f"Topic: {topic}\nAudience: {audience or 'general'}\n" + (
         f"Extra wishes: {notes}\n" if notes else ""
     )
-    data = llm.ask_json("queries", system, user, thinking_budget=QUERIES_THINKING)
-    return _string_list(data, "queries", "queries")[:5]
+    queries = llm.ask_json(
+        "queries",
+        system,
+        user,
+        thinking_budget=QUERIES_THINKING,
+        validate=_string_list("queries"),
+    )
+    return queries[:5]
 
 
 def take_notes(llm: Any, topic: str, source: Source) -> Note:
@@ -111,5 +121,11 @@ def take_notes(llm: Any, topic: str, source: Source) -> Note:
         'Reply with JSON only: {"points": ["...", "..."]}'
     )
     user = f"Topic: {topic}\n\nPage title: {source.title}\n\nPage text:\n{source.text}"
-    data = llm.ask_json("notes", system, user, thinking_budget=NOTES_THINKING)
-    return Note(source.url, _string_list(data, "points", "notes"))
+    points = llm.ask_json(
+        "notes",
+        system,
+        user,
+        thinking_budget=NOTES_THINKING,
+        validate=_string_list("points"),
+    )
+    return Note(source.url, points)

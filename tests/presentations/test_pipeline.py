@@ -173,3 +173,28 @@ def test_collision_uses_matching_work_folder(tmp_path, fakes):
     builds = []
     _run(tmp_path, builds)
     assert builds[0][2] == tmp_path / ".Warming (2)-files"
+
+
+def test_rewrite_failure_keeps_reviewed_slide(tmp_path, fakes, monkeypatch):
+    original = pipeline.write_slide
+
+    def write(llm, outline, index, notes, *, rewrite=False, **kw):
+        if rewrite:
+            raise PresentationError("The slide step failed: no bullets")
+        return original(llm, outline, index, notes)
+
+    monkeypatch.setattr(pipeline, "write_slide", write)
+    builds = []
+    _run(tmp_path, builds, slides=3)
+    assert builds[0][0]["slides"][0]["heading"] == "Copy"
+
+
+def test_content_slide_failure_fails_the_deck(tmp_path, fakes, monkeypatch):
+    def write(llm, outline, index, notes, *, rewrite=False, **kw):
+        raise PresentationError("The slide step failed: no bullets")
+
+    monkeypatch.setattr(pipeline, "write_slide", write)
+    builds = []
+    with pytest.raises(PresentationError, match="slide step failed"):
+        _run(tmp_path, builds, slides=3)
+    assert builds == []

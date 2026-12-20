@@ -5,6 +5,7 @@ These stages never see raw page text, only the model's own notes.
 
 from __future__ import annotations
 
+import logging
 import re
 from dataclasses import replace
 from typing import Any
@@ -21,6 +22,8 @@ from openjarvis.presentations.deck import (
 )
 
 __all__ = ["copies_source", "plan_outline", "review_deck", "write_slide"]
+
+logger = logging.getLogger(__name__)
 
 OUTLINE_THINKING = 2000
 SLIDE_THINKING = 1000
@@ -54,22 +57,43 @@ def _notes_text(notes: list[Note]) -> str:
     return "\n".join(f"- {p}" for n in notes for p in n.points) or "(no notes)"
 
 
-def _plan(data: Any, stage: str) -> SlidePlan:
+def _plan(data: Any) -> SlidePlan:
     if not isinstance(data, dict):
-        raise PresentationError(f"The {stage} step gave a malformed slide plan.")
+        raise ValueError("a malformed slide plan")
     heading, purpose = data.get("heading"), data.get("purpose")
     if not isinstance(heading, str) or not heading.strip():
-        raise PresentationError(f"The {stage} step gave a plan without a heading.")
+        raise ValueError("a slide plan without a heading")
     if not isinstance(purpose, str):
-        raise PresentationError(f"The {stage} step gave a plan without a purpose.")
+        raise ValueError("a slide plan without a purpose")
     return SlidePlan(heading.strip(), purpose.strip())
 
 
-def _text(data: dict, key: str, stage: str) -> str:
+def _text(data: dict, key: str) -> str:
     value = data.get(key)
     if not isinstance(value, str) or not value.strip():
-        raise PresentationError(f"The {stage} step gave no '{key}'.")
+        raise ValueError(f"no '{key}'")
     return value.strip()
+
+
+def _optional_text(data: dict, key: str, default: str) -> str:
+    value = data.get(key)
+    return value.strip() if isinstance(value, str) and value.strip() else default
+
+
+def _outline(data: Any) -> Outline:
+    """Validate an outline reply (raises ValueError when it is unusable)."""
+    if not isinstance(data, dict):
+        raise ValueError("a malformed outline")
+    raw = data.get("slides")
+    if not isinstance(raw, list) or not raw:
+        raise ValueError("no slides")
+    return Outline(
+        title=_text(data, "title"),
+        subtitle=_optional_text(data, "subtitle", ""),
+        slides=[_plan(p) for p in raw],
+        closing=_plan(data.get("closing")),
+        sources_heading=_optional_text(data, "sources_heading", "Sources"),
+    )
 
 
 def plan_outline(
@@ -102,21 +126,8 @@ def plan_outline(
         + f"Number of content slides: {slides}\n\nResearch notes:\n"
         + _notes_text(notes)
     )
-    data = llm.ask_json("outline", system, user, thinking_budget=OUTLINE_THINKING)
-    if not isinstance(data, dict):
-        raise PresentationError("The outline step gave a malformed outline.")
-    raw = data.get("slides")
-    if not isinstance(raw, list) or not raw:
-        raise PresentationError("The outline step gave no slides.")
-    heading = data.get("sources_heading")
-    if not isinstance(heading, str) or not heading.strip():
-        heading = "Sources"
-    return Outline(
-        title=_text(data, "title", "outline"),
-        subtitle=_text(data, "subtitle", "outline"),
-        slides=[_plan(p, "outline") for p in raw],
-        closing=_plan(data.get("closing"), "outline"),
-        sources_heading=heading.strip(),
+    return llm.ask_json(
+        "outline", system, user, thinking_budget=OUTLINE_THINKING, validate=_outline
     )
 
 
@@ -128,20 +139,27 @@ def _outline_text(outline: Outline) -> str:
     return "\n".join(lines)
 
 
-def _slide(data: Any, stage: str) -> Slide:
+def _string_list(data: dict, key: str) -> list[str]:
+    value = data.get(key)
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        raise ValueError(f"a bad '{key}' list")
+    return [v.strip() for v in value if v.strip()]
+
+
+def _slide(data: Any) -> Slide:
+    """Validate a slide reply (raises ValueError when it is unusable)."""
     if not isinstance(data, dict):
-        raise PresentationError(f"The {stage} step gave a malformed slide.")
-    lists = {}
-    for key in ("bullets", "image_terms"):
-        value = data.get(key)
-        if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
-            raise PresentationError(f"The {stage} step gave a bad '{key}' list.")
-        lists[key] = [v.strip() for v in value if v.strip()]
+        raise ValueError("a malformed slide")
+    bullets = _string_list(data, "bullets")
+    if not bullets:
+        raise ValueError("no bullets")
     return Slide(
-        heading=_text(data, "heading", stage),
-        bullets=lists["bullets"],
-        notes=_text(data, "notes", stage),
-        image_terms=lists["image_terms"],
+        heading=_text(data, "heading"),
+        bullets=bullets,
+        notes=_text(data, "notes"),
+        image_terms=_string_list(data, "image_terms"),
     )
 
 
@@ -178,8 +196,9 @@ def write_slide(
         f"Write slide {index + 1}: heading '{plan.heading}'. "
         f"Purpose: {plan.purpose}\n\nResearch notes:\n{_notes_text(notes)}"
     )
-    reply = llm.ask_json("slide", system, user, thinking_budget=SLIDE_THINKING)
-    return _slide(reply, "slide")
+    return llm.ask_json(
+        "slide", system, user, thinking_budget=SLIDE_THINKING, validate=_slide
+    )
 
 
 def review_deck(llm: Any, outline: Outline, slides: list[Slide]) -> list[Slide]:
@@ -201,12 +220,18 @@ def review_deck(llm: Any, outline: Outline, slides: list[Slide]) -> list[Slide]:
             + f"\nNotes: {s.notes}\nImage terms: {', '.join(s.image_terms)}"
         )
     user = f"The planned deck:\n{_outline_text(outline)}\n\n" + "\n\n".join(parts)
-    data = llm.ask_json("review", system, user, thinking_budget=REVIEW_THINKING)
-    raw = data.get("slides") if isinstance(data, dict) else None
-    if not isinstance(raw, list) or len(raw) != len(slides):
-        return slides
+
+    def validate(data: Any) -> list[Slide]:
+        raw = data.get("slides") if isinstance(data, dict) else None
+        if not isinstance(raw, list) or len(raw) != len(slides):
+            raise ValueError(f"not {len(slides)} slides back")
+        return [_slide(r) for r in raw]
+
     try:
-        fixed = [_slide(r, "review") for r in raw]
-    except PresentationError:
+        fixed = llm.ask_json(
+            "review", system, user, thinking_budget=REVIEW_THINKING, validate=validate
+        )
+    except PresentationError as exc:
+        logger.warning("Review failed, keeping the slides as written: %s", exc)
         return slides
     return [replace(new, picture=old.picture) for new, old in zip(fixed, slides)]

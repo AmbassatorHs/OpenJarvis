@@ -126,7 +126,10 @@ def make_presentation(
     for i, slide in enumerate(written):
         if copies_source(_slide_text(slide), sources):
             logger.info("Slide %d is too close to a source; rewriting", i + 1)
-            slide = write_slide(llm, outline, i, taken, rewrite=True)
+            try:
+                slide = write_slide(llm, outline, i, taken, rewrite=True)
+            except PresentationError as exc:
+                logger.warning("Rewrite of slide %d failed, keeping it: %s", i + 1, exc)
             if copies_source(_slide_text(slide), sources):
                 logger.warning("Slide %d still close to a source after rewrite", i + 1)
             written[i] = slide

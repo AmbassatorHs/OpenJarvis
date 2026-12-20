@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any
+from collections.abc import Callable
+from typing import Any, TypeVar
 
 from openjarvis.core.types import Message, Role
 from openjarvis.engine.streaming import engine_text_sink, muted_reply
 from openjarvis.presentations.deck import PresentationError
 
 __all__ = ["StageLLM"]
+
+T = TypeVar("T")
 
 _THINK = re.compile(r"<think>.*?</think>", re.DOTALL)
 _FENCE = re.compile(r"```(?:json)?\s*(.*?)```", re.DOTALL | re.IGNORECASE)
@@ -60,11 +63,14 @@ class StageLLM:
         user: str,
         *,
         thinking_budget: int | None = None,
-    ) -> dict | list:
+        validate: Callable[[Any], T] | None = None,
+    ) -> Any:
         """Ask once, retry once on a bad reply, else raise PresentationError.
 
         ``thinking_budget`` caps the thinking tokens for this call; ``None``
-        leaves thinking uncapped.
+        leaves thinking uncapped. ``validate`` turns the parsed JSON into the
+        stage's result; a ValueError or PresentationError from it counts as a
+        bad reply, so the call is retried once like unparseable JSON.
         """
         extra: dict[str, Any] = {}
         if thinking_budget is not None:
@@ -100,7 +106,8 @@ class StageLLM:
                 problem = "the model gave an empty reply"
                 continue
             try:
-                return _extract_json(content)
-            except ValueError as exc:
+                data = _extract_json(content)
+                return validate(data) if validate is not None else data
+            except (ValueError, PresentationError) as exc:
                 problem = str(exc)
         raise PresentationError(f"The {stage} step failed: {problem}")

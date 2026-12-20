@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from openjarvis.presentations.deck import (
@@ -12,6 +14,7 @@ from openjarvis.presentations.deck import (
     SlidePlan,
     Source,
 )
+from openjarvis.presentations.llm import StageLLM
 from openjarvis.presentations.research import take_notes
 from openjarvis.presentations.writing import (
     copies_source,
@@ -29,10 +32,30 @@ class RecordingLLM:
         self.prompts: list[str] = []
         self.budgets: list[int | None] = []
 
-    def ask_json(self, stage, system, user, *, thinking_budget=None):
-        self.prompts.append(system + "\n" + user)
-        self.budgets.append(thinking_budget)
-        return self.replies.pop(0)
+    def ask_json(self, stage, system, user, *, thinking_budget=None, validate=None):
+        """Like StageLLM: a reply that fails ``validate`` is retried once."""
+        problem = "no reply"
+        for _ in range(2):
+            self.prompts.append(system + "\n" + user)
+            self.budgets.append(thinking_budget)
+            reply = self.replies.pop(0)
+            if validate is None:
+                return reply
+            try:
+                return validate(reply)
+            except (ValueError, PresentationError) as exc:
+                problem = str(exc)
+        raise PresentationError(f"The {stage} step failed: {problem}")
+
+
+class FakeEngine:
+    def __init__(self, replies):
+        self.replies = [json.dumps(r) for r in replies]
+        self.calls = 0
+
+    def generate(self, messages, **kwargs):
+        self.calls += 1
+        return {"content": self.replies.pop(0), "finish_reason": "stop"}
 
 
 def _outline():
@@ -96,7 +119,7 @@ def test_plan_outline_default_sources_heading_and_bad_shape():
     assert out.sources_heading == "Sources"
     with pytest.raises(PresentationError, match="outline"):
         plan_outline(
-            RecordingLLM([{**good, "slides": []}]),
+            RecordingLLM([{**good, "slides": []}] * 2),
             "t",
             [Note("u", ["x"])],
             1,
@@ -120,13 +143,13 @@ def test_write_slide_closing_index_and_bad_shape():
     write_slide(llm, _outline(), 2, [])
     assert "Call to act" in llm.prompts[0]
     with pytest.raises(PresentationError, match="slide"):
-        write_slide(RecordingLLM([_slide_json(bullets="x")]), _outline(), 0, [])
+        write_slide(RecordingLLM([_slide_json(bullets=5)] * 2), _outline(), 0, [])
 
 
 def test_review_wrong_count_keeps_input():
     slides = [Slide("A", ["a"], "n", ["t"]), Slide("B", ["b"], "n", ["t"])]
     reply = {"slides": [_slide_json()]}
-    assert review_deck(RecordingLLM([reply]), _outline(), slides) == slides
+    assert review_deck(RecordingLLM([reply] * 2), _outline(), slides) == slides
 
 
 def test_review_same_count_replaces_keeping_pictures():
@@ -142,7 +165,8 @@ def test_review_same_count_replaces_keeping_pictures():
 
 def test_review_bad_shape_keeps_input():
     slides = [Slide("A", ["a"], "n", ["t"])]
-    assert review_deck(RecordingLLM([{"slides": "x"}]), _outline(), slides) == slides
+    llm = RecordingLLM([{"slides": "x"}] * 2)
+    assert review_deck(llm, _outline(), slides) == slides
 
 
 def test_outline_and_slides_never_see_raw_text():
@@ -157,7 +181,9 @@ def test_outline_and_slides_never_see_raw_text():
         "slides": [{"heading": "Causes", "purpose": "p"}],
         "closing": {"heading": "C", "purpose": "cp"},
     }
-    llm = RecordingLLM([outline_json, _slide_json(), _slide_json(), {"slides": []}])
+    llm = RecordingLLM(
+        [outline_json, _slide_json(), _slide_json(), {"slides": [_slide_json()]}]
+    )
     outline = plan_outline(llm, "topic", [note], 1, "students", "short")
     slide = write_slide(llm, outline, 0, [note])
     write_slide(llm, outline, 1, [note])
@@ -182,6 +208,53 @@ def test_stage_thinking_budgets():
     write_slide(llm, _outline(), 0, [])
     assert llm.budgets == [1000]
 
-    llm = RecordingLLM([{"slides": []}])
+    llm = RecordingLLM([{"slides": [_slide_json()]}])
     review_deck(llm, _outline(), [Slide("H", ["b"], "n", ["x"])])
     assert llm.budgets == [1500]
+
+
+def test_write_slide_bad_reply_is_retried_by_stage_llm():
+    bad = _slide_json(bullets=[])
+    good = _slide_json(bullets=["Heat is trapped near the ground."])
+    eng = FakeEngine([bad, good])
+    slide = write_slide(StageLLM(eng, "m"), _outline(), 0, [Note("u", ["fact"])])
+    assert slide.bullets == ["Heat is trapped near the ground."]
+    assert eng.calls == 2
+
+
+def test_write_slide_needs_a_bullet():
+    llm = RecordingLLM([_slide_json(bullets=[" "])] * 2)
+    with pytest.raises(PresentationError, match="slide step failed"):
+        write_slide(llm, _outline(), 0, [])
+
+
+def test_write_slide_string_image_terms_becomes_list():
+    llm = RecordingLLM([_slide_json(image_terms="melting glacier")])
+    slide = write_slide(llm, _outline(), 0, [])
+    assert slide.image_terms == ["melting glacier"]
+
+
+def test_plan_outline_empty_subtitle_defaults():
+    reply = {
+        "title": "T",
+        "subtitle": "",
+        "slides": [{"heading": "H", "purpose": "P"}],
+        "closing": {"heading": "C", "purpose": "CP"},
+    }
+    out = plan_outline(RecordingLLM([reply]), "t", [], 1, None, None)
+    assert out.subtitle == ""
+    del reply["subtitle"]
+    out = plan_outline(RecordingLLM([reply]), "t", [], 1, None, None)
+    assert out.subtitle == ""
+
+
+def test_plan_outline_bad_reply_retried():
+    good = {
+        "title": "T",
+        "subtitle": "S",
+        "slides": [{"heading": "H", "purpose": "P"}],
+        "closing": {"heading": "C", "purpose": "CP"},
+    }
+    llm = RecordingLLM([{**good, "closing": "x"}, good])
+    assert plan_outline(llm, "t", [], 1, None, None).closing == SlidePlan("C", "CP")
+    assert len(llm.prompts) == 2
