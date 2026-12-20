@@ -75,3 +75,23 @@ def test_build_spec_shape() -> None:
     assert spec["slides"][1]["picture"] is None
     assert set(spec["slides"][0]) == {"heading", "bullets", "notes", "picture"}
     assert spec["closing"]["heading"] == "Thanks"
+
+
+def test_sources_one_line_per_domain() -> None:
+    deck = Deck(
+        title="T",
+        subtitle="",
+        slides=[_slide()],
+        closing=_slide(),
+        sources=[
+            Source("https://www.nasa.gov/a", "Global warming", "t"),
+            Source("https://nasa.gov/b", "Climate basics", "t"),
+            Source("https://www.britannica.com/x", "Greenhouse effect", "t"),
+            Source("https://ipcc.ch/r", "ipcc.ch", "t"),
+        ],
+    )
+    assert deck.to_build_spec()["sources"] == [
+        "Global warming — nasa.gov",
+        "Greenhouse effect — britannica.com",
+        "ipcc.ch",
+    ]

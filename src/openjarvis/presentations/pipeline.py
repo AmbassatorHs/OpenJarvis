@@ -156,6 +156,7 @@ def make_presentation(
             taken.append(note)
     if not taken:
         raise PresentationError(_NOTHING_FOUND)
+    used = {n.source_url for n in taken}
 
     report(40, "Planning the story")
     outline = plan_outline(llm, topic, taken, slides, audience, notes)
@@ -191,7 +192,7 @@ def make_presentation(
         subtitle=outline.subtitle,
         slides=written[:-1],
         closing=written[-1],
-        sources=list(sources),
+        sources=[s for s in sources if s.url in used],
         sources_heading=outline.sources_heading,
     )
     report(95, "Building the presentation")

@@ -11,6 +11,11 @@ MAX_WORDS = 60
 _SENTENCE_END = re.compile(r"(?<=[.!?…])\s+")
 
 
+def domain(url: str) -> str:
+    """The site of a URL without a leading www., e.g. ``nasa.gov``."""
+    return urlparse(url).netloc.lower().removeprefix("www.")
+
+
 def sentences(text: str) -> list[str]:
     """Split text into sentences at ., !, ? or … followed by a space."""
     return [s for s in (p.strip() for p in _SENTENCE_END.split(text.strip())) if s]
@@ -119,7 +124,7 @@ class Deck:
             "subtitle": self.subtitle,
             "slides": [_slide_spec(s) for s in self.slides],
             "closing": _slide_spec(self.closing),
-            "sources": [_source_line(s) for s in self.sources],
+            "sources": _source_lines(self.sources),
             "sources_heading": self.sources_heading,
         }
 
@@ -139,6 +144,13 @@ def _slide_spec(slide: Slide) -> dict:
     }
 
 
-def _source_line(source: Source) -> str:
-    domain = urlparse(source.url).netloc.removeprefix("www.")
-    return f"{source.title} — {domain}"
+def _source_lines(sources: list[Source]) -> list[str]:
+    """One line per site: ``<title> — <domain>`` (the first page's title)."""
+    lines: dict[str, str] = {}
+    for source in sources:
+        site = domain(source.url)
+        if site in lines:
+            continue
+        title = source.title.strip()
+        lines[site] = site if title in ("", site) else f"{title} — {site}"
+    return list(lines.values())

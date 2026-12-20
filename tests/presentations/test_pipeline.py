@@ -248,3 +248,24 @@ def test_content_slide_failure_fails_the_deck(tmp_path, fakes, monkeypatch):
     with pytest.raises(PresentationError, match="slide step failed"):
         _run(tmp_path, builds, slides=3)
     assert builds == []
+
+
+def test_only_sources_with_notes_are_listed(tmp_path, fakes, monkeypatch):
+    monkeypatch.setattr(
+        pipeline,
+        "gather_sources",
+        lambda q, s, f: [
+            Source("https://a.org/x", "Kept", "text"),
+            Source("https://b.org/y", "Failed", "text"),
+        ],
+    )
+
+    def notes_fn(llm, topic, source, avoid=None):
+        if "b.org" in source.url:
+            raise PresentationError("The notes step failed: no 'points' list")
+        return Note(source.url, ["point"])
+
+    monkeypatch.setattr(pipeline, "take_notes", notes_fn)
+    builds = []
+    _run(tmp_path, builds, slides=3)
+    assert builds[0][0]["sources"] == ["Kept — a.org"]

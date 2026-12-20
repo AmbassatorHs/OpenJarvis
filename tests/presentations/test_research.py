@@ -6,7 +6,9 @@ import pytest
 
 from openjarvis.presentations.deck import PresentationError, Source
 from openjarvis.presentations.research import (
+    clean_title,
     gather_sources,
+    normalise_url,
     parse_search_results,
     propose_queries,
     take_notes,
@@ -135,3 +137,64 @@ def test_take_notes_avoid_lists_copied_phrases():
     assert '"a copied phrase here"' in llm.calls[0][1] + llm.calls[0][2]
     take_notes(llm, "t", Source("u", "T", "x"))
     assert "a copied phrase here" not in llm.calls[1][1] + llm.calls[1][2]
+
+
+GARBLED = (
+    "Greenhouse effect | Definition, Diagram, Causes, & Facts ...Global Warming "
+    "- NASA ScienceGlobal Warming - National Geographic SocietyGlobal Warming: "
+    "Meaning, Causes, Effects, Control MeasuresCauses - NASA ScienceExplainer: "
+    "Global warming and the greenhouse effect"
+)
+
+
+def test_clean_title_real_garbled_ddgs_title():
+    url = "https://www.britannica.com/science/greenhouse-effect"
+    assert clean_title(GARBLED, url) == "Greenhouse effect"
+
+
+def test_clean_title_keeps_short_prefix_and_caps_length():
+    url = "https://a.example/x"
+    assert clean_title("NASA | Global warming facts", url) == (
+        "NASA | Global warming facts"
+    )
+    assert clean_title("Climate change basics - NASA Science", url) == (
+        "Climate change basics"
+    )
+    long = "word " * 40
+    got = clean_title(long, url)
+    assert len(got) <= 90 and got.endswith("…")
+    assert not got[:-1].endswith(" ")
+
+
+@pytest.mark.parametrize("junk", ["", "   ", "!!! ...", "https://a.example/x"])
+def test_clean_title_junk_falls_back_to_domain(junk):
+    assert clean_title(junk, "https://www.a.example/x") == "a.example"
+
+
+def test_normalise_url():
+    assert normalise_url("http://www.A.example/x/") == "a.example/x"
+    assert normalise_url("https://a.example/x#part") == "a.example/x"
+    assert normalise_url("https://a.example/x?id=2") == "a.example/x?id=2"
+
+
+def test_gather_sources_dedupes_normalised_urls_and_cleans_titles():
+    blocks = "\n\n---\n\n".join(
+        [
+            f"### {GARBLED}\nSource: https://www.a.example/x/\nSummary: one",
+            "### Same page\nSource: http://a.example/x#top\nSummary: two",
+            "### Other page\nSource: https://a.example/x?id=2\nSummary: three",
+        ]
+    )
+    fetched = []
+
+    def fetch(url):
+        fetched.append(url)
+        return ""
+
+    got = gather_sources(["q"], lambda q: blocks, fetch)
+    assert [s.url for s in got] == [
+        "https://www.a.example/x/",
+        "https://a.example/x?id=2",
+    ]
+    assert got[0].title == "Greenhouse effect"
+    assert fetched == ["https://www.a.example/x/", "https://a.example/x?id=2"]
