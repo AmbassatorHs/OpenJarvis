@@ -57,6 +57,7 @@ _BUILTIN_TOOL_MODULES = (
     "browser_axtree",
     "proactive_tools",
     "dashboard_tools",
+    "presentation_tool",
     "managed_agent_tools",
 )
 

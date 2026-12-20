@@ -331,6 +331,8 @@ DEFAULT_TOOL_CAPABILITIES: Dict[str, List[str]] = {
     "memory_store": [Capability.MEMORY_WRITE],
     "pause_scheduled_task": [Capability.SCHEDULE_CREATE],
     "pdf_extract": [Capability.FILE_READ],
+    # Researches on the web and writes a .odp file under ~/Documents/Presentations.
+    "presentation_create": [Capability.FILE_WRITE, Capability.NETWORK_FETCH],
     "queue_action": [Capability.MEMORY_WRITE],
     "record_decision": [Capability.SYSTEM_ADMIN, Capability.MEMORY_WRITE],
     "repl": [Capability.CODE_EXECUTE],
