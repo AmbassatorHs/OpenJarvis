@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, replace
 from urllib.parse import urlparse
 
 MAX_BULLETS = 4
-MAX_WORDS = 40
+MAX_WORDS = 60
+_SENTENCE_END = re.compile(r"(?<=[.!?…])\s+")
+
+
+def sentences(text: str) -> list[str]:
+    """Split text into sentences at ., !, ? or … followed by a space."""
+    return [s for s in (p.strip() for p in _SENTENCE_END.split(text.strip())) if s]
 
 
 class PresentationError(Exception):
@@ -68,17 +75,29 @@ class Slide:
     picture: Picture | None = None
 
     def trimmed(self) -> Slide:
-        """Return a copy with at most 4 bullets and 40 words in total."""
+        """Return a copy with at most 4 bullets and 60 words on the slide.
+
+        Whole trailing sentences are dropped; a sentence is only cut in the
+        middle when it alone is longer than the whole budget. Speaker notes
+        are not counted.
+        """
         kept: list[str] = []
         budget = MAX_WORDS
         for bullet in self.bullets[:MAX_BULLETS]:
-            words = bullet.split()
-            if budget <= 0:
+            parts: list[str] = []
+            for sentence in sentences(bullet):
+                words = sentence.split()
+                if len(words) > budget:
+                    if not kept and not parts:
+                        parts.append(" ".join(words[:budget]).rstrip(",;:") + "…")
+                        budget = 0
+                    break
+                parts.append(sentence)
+                budget -= len(words)
+            if parts:
+                kept.append(" ".join(parts))
+            if len(parts) < len(sentences(bullet)) or budget <= 0:
                 break
-            words = words[:budget]
-            budget -= len(words)
-            if words:
-                kept.append(" ".join(words))
         return replace(self, bullets=kept)
 
 

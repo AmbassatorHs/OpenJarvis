@@ -258,3 +258,32 @@ def test_plan_outline_bad_reply_retried():
     llm = RecordingLLM([{**good, "closing": "x"}, good])
     assert plan_outline(llm, "t", [], 1, None, None).closing == SlidePlan("C", "CP")
     assert len(llm.prompts) == 2
+
+
+def test_prompts_ask_for_sentences_and_exempt_notes():
+    llm = RecordingLLM([_slide_json(), {"slides": [_slide_json()]}])
+    write_slide(llm, _outline(), 0, [])
+    review_deck(llm, _outline(), [Slide("H", ["b"], "n", ["x"])])
+    for prompt in llm.prompts:
+        assert "60 words" in prompt
+        assert "40 words" not in prompt
+        assert "complete sentences" in prompt
+        assert "not counted" in prompt
+
+
+def test_review_keeps_old_notes_when_reviewed_notes_are_too_short():
+    old_notes = "Heat stays near the ground. That warms the oceans too."
+    slides = [
+        Slide("A", ["a"], old_notes, ["t"]),
+        Slide("B", ["b"], "First point here. Second point here.", ["t"]),
+    ]
+    reply = {
+        "slides": [
+            _slide_json(heading="A2", notes="Heat stays."),
+            _slide_json(heading="B2", notes="New one. New two. New three."),
+        ]
+    }
+    got = review_deck(RecordingLLM([reply]), _outline(), slides)
+    assert [s.heading for s in got] == ["A2", "B2"]
+    assert got[0].notes == old_notes
+    assert got[1].notes == "New one. New two. New three."

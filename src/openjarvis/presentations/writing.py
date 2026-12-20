@@ -19,6 +19,7 @@ from openjarvis.presentations.deck import (
     Slide,
     SlidePlan,
     Source,
+    sentences,
 )
 
 __all__ = ["copies_source", "plan_outline", "review_deck", "write_slide"]
@@ -29,6 +30,15 @@ OUTLINE_THINKING = 2000
 SLIDE_THINKING = 1000
 REVIEW_THINKING = 1500
 _NON_WORD = re.compile(r"[^\w\s]|_", re.UNICODE)
+_SLIDE_LIMIT = (
+    f"At most {MAX_BULLETS} bullets and at most {MAX_WORDS} words on the slide "
+    "in total."
+)
+_NOTES_RULE = (
+    "The speaker notes are 2 to 4 full sentences the presenter can say aloud, "
+    "adding the explanation the slide leaves out; they are not counted in the "
+    "slide word limit."
+)
 _LANG = (
     "Write all slide text, headings and notes in the same language as the "
     "topic request. Exception: image_terms are always English."
@@ -176,11 +186,11 @@ def write_slide(
     system = (
         "You write one slide of a presentation for an audience, working from "
         "the research notes and the planned story. Pick only the notes this "
-        "slide needs. Bullets are short phrases, not paragraphs: at most "
-        f"{MAX_BULLETS} bullets and at most {MAX_WORDS} words in total, each "
-        "making one clear point. Do not repeat what earlier slides cover. The "
-        "speaker notes are 2 to 4 sentences the presenter can say aloud, "
-        "adding the explanation the bullets leave out. Give 2 or 3 image_terms: "
+        "slide needs. The slide text is 2 to 4 complete sentences in your own "
+        "words that explain the point, not keyword fragments: either one "
+        "sentence per bullet, or one short paragraph as a single bullet. "
+        f"{_SLIDE_LIMIT} Do not repeat what earlier slides cover. "
+        f"{_NOTES_RULE} Give 2 or 3 image_terms: "
         "concrete things a photo could show (e.g. 'glacier melting'), never "
         f"abstract ideas. {_LANG}\n"
         'Reply with JSON only: {"heading": "...", "bullets": ["..."], '
@@ -206,8 +216,8 @@ def review_deck(llm: Any, outline: Outline, slides: list[Slide]) -> list[Slide]:
     system = (
         "You are reviewing a finished set of slides as an editor. Fix "
         "repetition between slides, gaps in the story, and anything unclear, "
-        "keeping each slide's role in the plan. Keep at most "
-        f"{MAX_BULLETS} bullets and {MAX_WORDS} words per slide. Return the "
+        "keeping each slide's role in the plan. Keep the slide text as 2 to 4 "
+        f"complete sentences. {_SLIDE_LIMIT} {_NOTES_RULE} Return the "
         "same number of slides in the same order. Keep the language. "
         'Reply with JSON only: {"slides": [{"heading": "...", "bullets": '
         '["..."], "notes": "...", "image_terms": ["..."]}]}'
@@ -234,4 +244,10 @@ def review_deck(llm: Any, outline: Outline, slides: list[Slide]) -> list[Slide]:
     except PresentationError as exc:
         logger.warning("Review failed, keeping the slides as written: %s", exc)
         return slides
-    return [replace(new, picture=old.picture) for new, old in zip(fixed, slides)]
+    return [_merge_review(new, old) for new, old in zip(fixed, slides)]
+
+
+def _merge_review(new: Slide, old: Slide) -> Slide:
+    """Take the reviewed slide, but keep the picture and full-length notes."""
+    notes = new.notes if len(sentences(new.notes)) >= 2 else old.notes
+    return replace(new, notes=notes, picture=old.picture)

@@ -9,13 +9,42 @@ def _slide(**kw) -> Slide:
     return Slide(**base)
 
 
+def _sentence(prefix: str, n: int) -> str:
+    return " ".join(f"{prefix}{i}" for i in range(n)) + "."
+
+
 def test_trimmed_caps_bullets_and_words() -> None:
-    bullets = [" ".join(f"w{i}_{j}" for j in range(15)) for i in range(6)]
+    bullets = [_sentence(f"w{i}_", 10) for i in range(6)]
     slide = _slide(bullets=bullets).trimmed()
-    assert len(slide.bullets) <= 4
-    assert sum(len(b.split()) for b in slide.bullets) <= 40
-    assert all(b.strip() for b in slide.bullets)
+    assert slide.bullets == bullets[:4]
     assert slide.heading == "H"
+
+
+def test_trimmed_cuts_at_a_sentence_boundary() -> None:
+    first = _sentence("a", 20) + " " + _sentence("b", 20)
+    second = _sentence("c", 15) + " " + _sentence("d", 10)
+    slide = _slide(bullets=[first, second, _sentence("e", 3)]).trimmed()
+    assert slide.bullets == [first, _sentence("c", 15)]
+
+
+def test_trimmed_drops_a_whole_trailing_sentence() -> None:
+    first = _sentence("a", 50)
+    slide = _slide(bullets=[first, _sentence("b", 12), _sentence("c", 5)]).trimmed()
+    assert slide.bullets == [first]
+
+
+def test_trimmed_cuts_mid_sentence_only_when_one_sentence_is_too_long() -> None:
+    slide = _slide(bullets=[_sentence("a", 70), "Next."]).trimmed()
+    expected = " ".join(f"a{i}" for i in range(60)) + "…"
+    assert slide.bullets == [expected]
+
+
+def test_trimmed_keeps_full_sentences_under_budget() -> None:
+    bullets = [
+        "Greenhouse gases trap heat that would otherwise escape to space.",
+        "Burning coal, oil and gas has raised carbon dioxide by half since 1850.",
+    ]
+    assert _slide(bullets=bullets).trimmed().bullets == bullets
 
 
 def test_build_spec_shape() -> None:
