@@ -1,0 +1,105 @@
+"""Tests for the research stages."""
+
+from __future__ import annotations
+
+import pytest
+
+from openjarvis.presentations.deck import PresentationError, Source
+from openjarvis.presentations.research import (
+    gather_sources,
+    parse_search_results,
+    propose_queries,
+    take_notes,
+)
+
+
+class FakeLLM:
+    def __init__(self, reply):
+        self.reply = reply
+        self.calls: list[tuple[str, str, str]] = []
+
+    def ask_json(self, stage, system, user):
+        self.calls.append((stage, system, user))
+        return self.reply
+
+
+SAMPLE = (
+    "### First\nSource: https://a.example/x\nSummary: snippet a"
+    "\n\n---\n\n"
+    "### Second\nSource: https://b.example/y\nSummary: snippet b"
+)
+
+
+def test_parse_search_results():
+    got = parse_search_results(SAMPLE)
+    assert [(s.url, s.title, s.text) for s in got] == [
+        ("https://a.example/x", "First", "snippet a"),
+        ("https://b.example/y", "Second", "snippet b"),
+    ]
+
+
+def test_parse_search_results_ignores_junk():
+    assert parse_search_results("") == []
+    assert parse_search_results("no results") == []
+
+
+def test_gather_sources_prefers_page_text_and_dedupes():
+    long_page = "word " * 2000
+
+    def search(q):
+        return SAMPLE
+
+    def fetch(url):
+        if "a.example" in url:
+            return long_page
+        if "b.example" in url:
+            raise RuntimeError("boom")
+        return ""
+
+    got = gather_sources(["q1", "q2"], search, fetch)
+    assert [s.url for s in got] == ["https://a.example/x", "https://b.example/y"]
+    assert len(got[0].text) == 6000
+    assert got[1].text == "snippet b"
+
+
+def test_gather_sources_short_page_keeps_snippet_and_caps_count():
+    blocks = "\n\n---\n\n".join(
+        f"### T{i}\nSource: https://s{i}.example\nSummary: s{i}" for i in range(10)
+    )
+    got = gather_sources(["q"], lambda q: blocks, lambda u: "short", max_sources=3)
+    assert len(got) == 3
+    assert got[0].text == "s0"
+
+
+def test_gather_sources_search_failure_is_skipped():
+    def search(q):
+        if q == "bad":
+            raise RuntimeError("down")
+        return SAMPLE
+
+    got = gather_sources(["bad", "ok"], search, lambda u: "")
+    assert len(got) == 2
+
+
+def test_propose_queries_validates():
+    llm = FakeLLM({"queries": ["a", "b", "c"]})
+    assert propose_queries(llm, "global warming", None, None) == ["a", "b", "c"]
+    with pytest.raises(PresentationError, match="queries"):
+        propose_queries(FakeLLM({"queries": "x"}), "t", None, None)
+    with pytest.raises(PresentationError):
+        propose_queries(FakeLLM({"queries": []}), "t", None, None)
+
+
+def test_take_notes_sends_text_and_returns_note():
+    llm = FakeLLM({"points": ["Ice melts faster", "Seas rise"]})
+    src = Source("https://a.example", "A", "MARKER-TEXT body")
+    note = take_notes(llm, "global warming", src)
+    assert note.source_url == "https://a.example"
+    assert note.points == ["Ice melts faster", "Seas rise"]
+    assert "MARKER-TEXT" in llm.calls[0][2]
+    assert llm.calls[0][0] == "notes"
+
+
+def test_take_notes_bad_shape():
+    with pytest.raises(PresentationError, match="notes"):
+        take_notes(FakeLLM({"points": "nope"}), "t", Source("u", "t", "x"))
