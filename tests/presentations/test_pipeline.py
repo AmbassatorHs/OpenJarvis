@@ -1,0 +1,164 @@
+"""Tests for the pipeline, with fakes for every dependency."""
+
+from __future__ import annotations
+
+import pytest
+
+from openjarvis.presentations import pipeline
+from openjarvis.presentations.deck import (
+    Note,
+    Outline,
+    Picture,
+    PresentationError,
+    Slide,
+    SlidePlan,
+    Source,
+)
+
+COPIED = "one two three four five six seven eight nine ten"
+
+
+def _outline(n):
+    return Outline(
+        "Warming",
+        "Why",
+        [SlidePlan(f"S{i}", "p") for i in range(n)],
+        SlidePlan("End", "act"),
+    )
+
+
+def _slide(heading="H", bullets=("a",), notes="n"):
+    return Slide(heading, list(bullets), notes, ["term"])
+
+
+@pytest.fixture
+def fakes(monkeypatch):
+    state = {"rewrites": [], "writes": [], "queries": 0, "outline_n": None}
+
+    def queries(llm, topic, audience, notes):
+        return ["q"]
+
+    def notes_fn(llm, topic, source):
+        return Note(source.url, ["point"])
+
+    def outline_fn(llm, topic, notes, slides, audience, extra):
+        state["outline_n"] = slides
+        return _outline(slides)
+
+    def write(llm, outline, index, notes, *, rewrite=False):
+        if rewrite:
+            state["rewrites"].append(index)
+            return _slide("Rewritten", ["fresh"], "fresh")
+        state["writes"].append(index)
+        if index == 0:
+            return _slide("Copy", [COPIED])
+        return _slide(f"H{index}")
+
+    monkeypatch.setattr(pipeline, "propose_queries", queries)
+    monkeypatch.setattr(pipeline, "take_notes", notes_fn)
+    monkeypatch.setattr(pipeline, "plan_outline", outline_fn)
+    monkeypatch.setattr(pipeline, "write_slide", write)
+    monkeypatch.setattr(pipeline, "review_deck", lambda llm, o, s: s)
+    monkeypatch.setattr(
+        pipeline,
+        "choose_picture",
+        lambda llm, c, s, d: Picture(str(d / "x.jpg"), "credit"),
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "gather_sources",
+        lambda q, s, f: [Source("http://a.org/x", "A", COPIED + " more words")],
+    )
+    return state
+
+
+def _run(tmp_path, builds, progress=None, **kw):
+    def build(spec, out, work):
+        builds.append((spec, out, work))
+        return out
+
+    return pipeline.make_presentation(
+        "global warming",
+        llm=object(),
+        search=lambda q: "",
+        fetch=lambda u: "",
+        commons=object(),
+        build=build,
+        folder=tmp_path,
+        progress=progress or (lambda p, s: None),
+        **kw,
+    )
+
+
+def test_full_run_with_fakes(tmp_path, fakes):
+    builds, seen = [], []
+    result = _run(tmp_path, builds, lambda p, s: seen.append(p), slides=5)
+    spec, out, work = builds[0]
+    assert result.path == out and out.suffix == ".odp"
+    assert len(spec["slides"]) == 5
+    assert result.slide_count == 6 and result.pictures == 6
+    assert work == tmp_path / ".Warming-files" and work.is_dir()
+    assert seen == sorted(seen) and seen[-1] == 100
+
+
+def test_slides_clamped(tmp_path, fakes):
+    _run(tmp_path, [], slides=99)
+    assert fakes["outline_n"] == 15
+    _run(tmp_path, [], slides=1)
+    assert fakes["outline_n"] == 3
+
+
+def test_flagged_slide_rewritten_once(tmp_path, fakes):
+    builds = []
+    _run(tmp_path, builds, slides=4)
+    assert fakes["rewrites"] == [0]
+    assert builds[0][0]["slides"][0]["heading"] == "Rewritten"
+
+
+def test_no_sources_stops_before_writing(tmp_path, fakes, monkeypatch):
+    monkeypatch.setattr(pipeline, "gather_sources", lambda q, s, f: [])
+    builds = []
+    with pytest.raises(PresentationError, match="couldn't find anything"):
+        _run(tmp_path, builds)
+    assert fakes["writes"] == [] and builds == []
+
+
+def test_failed_notes_skipped_then_error(tmp_path, fakes, monkeypatch):
+    def bad(llm, topic, source):
+        raise PresentationError("bad")
+
+    monkeypatch.setattr(pipeline, "take_notes", bad)
+    with pytest.raises(PresentationError, match="couldn't find anything"):
+        _run(tmp_path, [])
+
+
+def test_output_path_greek_and_collision(tmp_path):
+    p = pipeline.output_path("Υπερθέρμανση του πλανήτη", tmp_path)
+    assert p.name == "Υπερθέρμανση του πλανήτη.odp"
+    p.write_text("x")
+    assert pipeline.output_path("Υπερθέρμανση του πλανήτη", tmp_path).name.endswith(
+        " (2).odp"
+    )
+    assert "/" not in pipeline.output_path("a/b:c", tmp_path).name
+    assert pipeline.output_path("", tmp_path).name == "Presentation.odp"
+
+
+def test_pictures_failing_still_builds(tmp_path, fakes, monkeypatch):
+    monkeypatch.setattr(pipeline, "choose_picture", lambda *a: None)
+    builds = []
+    result = _run(tmp_path, builds)
+    assert builds and result.pictures == 0
+
+
+def test_progress_errors_do_not_crash(tmp_path, fakes):
+    def boom(p, s):
+        raise RuntimeError("x")
+
+    assert _run(tmp_path, [], boom).slide_count == 9
+
+
+def test_collision_uses_matching_work_folder(tmp_path, fakes):
+    (tmp_path / "Warming.odp").write_text("x")
+    builds = []
+    _run(tmp_path, builds)
+    assert builds[0][2] == tmp_path / ".Warming (2)-files"

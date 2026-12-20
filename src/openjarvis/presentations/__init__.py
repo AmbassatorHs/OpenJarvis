@@ -13,6 +13,7 @@ from openjarvis.presentations.deck import (
     Source,
 )
 from openjarvis.presentations.llm import StageLLM
+from openjarvis.presentations.pipeline import Result, make_presentation
 
 __all__ = [
     "Deck",
@@ -20,8 +21,10 @@ __all__ = [
     "Outline",
     "Picture",
     "PresentationError",
+    "Result",
     "Slide",
     "SlidePlan",
     "Source",
     "StageLLM",
+    "make_presentation",
 ]
