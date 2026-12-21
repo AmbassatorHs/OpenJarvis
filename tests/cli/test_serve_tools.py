@@ -80,6 +80,7 @@ def _repopulate_cli_registries() -> None:
     import openjarvis.agents  # noqa: F401
     import openjarvis.tools  # noqa: F401
     import openjarvis.tools.storage  # noqa: F401
+    from openjarvis.agents.tool_resolver import reload_tool_modules
     from openjarvis.core.registry import AgentRegistry, MemoryRegistry, ToolRegistry
 
     if not AgentRegistry.keys():
@@ -93,16 +94,7 @@ def _repopulate_cli_registries() -> None:
                     pass
 
     if not ToolRegistry.keys():
-        for mod_name in list(sys.modules):
-            if (
-                mod_name.startswith("openjarvis.tools.")
-                and not mod_name.endswith("_stubs")
-                and not mod_name.endswith("agent_tools")
-            ):
-                try:
-                    importlib.reload(sys.modules[mod_name])
-                except Exception:
-                    pass
+        reload_tool_modules()
 
     if not MemoryRegistry.keys():
         for mod_name in list(sys.modules):

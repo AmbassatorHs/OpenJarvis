@@ -643,21 +643,10 @@ class TestResolveToolSpecs:
     @pytest.fixture
     def _registered_tools(self):
         """Re-register tools after the autouse conftest fixture clears them."""
-        import importlib
-        import sys
-
+        from openjarvis.agents.tool_resolver import reload_tool_modules
         from openjarvis.core.registry import ToolRegistry
 
-        for mod_name in list(sys.modules):
-            if (
-                mod_name.startswith("openjarvis.tools.")
-                and not mod_name.endswith("_stubs")
-                and not mod_name.endswith("agent_tools")
-            ):
-                try:
-                    importlib.reload(sys.modules[mod_name])
-                except Exception:
-                    pass
+        reload_tool_modules()
         yield ToolRegistry
 
     def test_string_names_resolve_to_openai_specs(self, _registered_tools):

@@ -173,6 +173,32 @@ class ResolvedAgentTools:
         self.close()
 
 
+def reload_tool_modules() -> None:
+    """Register the tools of all imported tool modules again.
+
+    Modules that define no tool are left alone: reloading those registers
+    nothing and only makes second copies of classes and context variables that
+    others already hold (``UserConfirmation``, the user's current request).
+    """
+    from openjarvis.tools._stubs import BaseTool
+
+    for name, module in list(sys.modules.items()):
+        if not name.startswith("openjarvis.tools.") or name.endswith(
+            ("_stubs", "agent_tools")
+        ):
+            continue
+        if any(
+            isinstance(value, type)
+            and issubclass(value, BaseTool)
+            and value.__module__ == name
+            for value in list(vars(module).values())
+        ):
+            try:
+                importlib.reload(module)
+            except Exception:
+                pass
+
+
 def ensure_registries_populated() -> None:
     """Populate tool/channel registries, including after tests clear them."""
 
@@ -206,16 +232,7 @@ def ensure_registries_populated() -> None:
                     pass
 
     if not ToolRegistry.keys():
-        for module_name in list(sys.modules):
-            if (
-                module_name.startswith("openjarvis.tools.")
-                and not module_name.endswith("_stubs")
-                and not module_name.endswith("agent_tools")
-            ):
-                try:
-                    importlib.reload(sys.modules[module_name])
-                except Exception:
-                    pass
+        reload_tool_modules()
 
     if not any(ToolRegistry.contains(name) for name in BROWSER_SUB_TOOLS):
         for module_name in browser_modules:
@@ -502,6 +519,7 @@ __all__ = [
     "ResolvedAgentTools",
     "build_deep_research_tools",
     "ensure_registries_populated",
+    "reload_tool_modules",
     "instantiate_registered_tool",
     "resolve_agent_tools",
     "resolve_tool_specs",

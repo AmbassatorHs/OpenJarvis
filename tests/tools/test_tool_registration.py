@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib
 import subprocess
 import sys
 
@@ -115,17 +114,9 @@ def _reload_tool_modules() -> None:
     ``@ToolRegistry.register`` decorators execute again.
     """
     import openjarvis.tools  # noqa: F401
+    from openjarvis.agents.tool_resolver import reload_tool_modules
 
-    for mod_name in list(sys.modules):
-        if (
-            mod_name.startswith("openjarvis.tools.")
-            and not mod_name.endswith("_stubs")
-            and not mod_name.endswith("agent_tools")
-        ):
-            try:
-                importlib.reload(sys.modules[mod_name])
-            except Exception:
-                pass
+    reload_tool_modules()
 
 
 def test_all_builtin_tools_registered():

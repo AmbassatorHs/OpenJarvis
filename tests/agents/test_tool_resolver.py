@@ -310,3 +310,19 @@ def test_mcp_tools_can_be_disabled_per_agent() -> None:
 
     assert [tool.spec.name for tool in resolved.instances] == ["shared"]
     assert resolved.mcp_clients == []
+
+
+def test_refilling_the_registry_keeps_shared_classes() -> None:
+    """Reloading user_approval made a second ``UserConfirmation``, which the
+    ``isinstance`` checks elsewhere (tests that ran later) did not accept."""
+    from openjarvis.tools import message_request, user_approval
+
+    confirmation = user_approval.UserConfirmation
+    request = message_request._request
+    ToolRegistry.clear()
+
+    tool_resolver.reload_tool_modules()
+
+    assert ToolRegistry.contains("think") and ToolRegistry.contains("delete")
+    assert user_approval.UserConfirmation is confirmation
+    assert message_request._request is request
