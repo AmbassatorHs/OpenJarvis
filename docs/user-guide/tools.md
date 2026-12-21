@@ -464,9 +464,11 @@ it shorter").
 
 - Always an SMS (through TextBee, see `sms_send`), unless you say email. Someone
   with only an email address is reported, never switched.
-- Without a topic it sends a friendly hello. "Introduce yourself" is written as
-  Jarvis, everything else as you. Your calendar is read only when you ask to give a
-  reason or a time.
+- Jarvis is the messenger: "ask Billy for the homework" becomes "Hey Billy, this is
+  Jarvis, I am reaching out on behalf of Anna. She would like you to send her the
+  homework." Set `user_name` and `user_pronoun` under `[messages]` in the config.
+- Without a topic it sends a friendly hello. Your calendar is read only when you ask
+  to give a reason or a time.
 - Several matching contacts: it asks which one.
 - A request that is clearly "message someone" starts with this tool, so the model
   can't ask what to write first.

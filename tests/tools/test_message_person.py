@@ -110,14 +110,14 @@ class _World:
         self.calendar_reads += 1
         return "When: Friday\nDentist"
 
-    def say(self, request, *answers, **args):
+    def say(self, request, *answers, opened_by="", **args):
         user = _User(*answers)
         executor = ToolExecutor(
             [self.tool],
             interactive=True,
             confirm_callback=UserConfirmation(user, accepts_changes=True),
         )
-        with user_request(request):
+        with user_request(request, opened_by):
             result = executor.execute(
                 ToolCall(id="1", name="message_person", arguments=json.dumps(args))
             )
@@ -248,6 +248,27 @@ def _prompt(**fields):
     return system.content, user.content
 
 
+def test_writes_as_jarvis_on_the_users_behalf():
+    system, user = _prompt(request="ask Chris K for the homework", user_pronoun="he")
+    assert "You are Jarvis, Sam's AI assistant" in system
+    assert "on behalf of Sam" in system
+    assert "'he'" in system
+    assert "first person" not in system
+    # The user's words are an order to Jarvis, not text for the message.
+    assert "instruction" in user and "ask Chris K for the homework" in user
+
+
+def test_without_a_name_or_pronoun_nothing_is_made_up():
+    system, _ = _prompt(request="ask Chris K for the homework", user_name="")
+    assert "You are Jarvis, a personal AI assistant" in system
+    assert "'they'" in system
+
+
+def test_emails_are_signed_by_jarvis():
+    system, _ = _prompt(request="email Chris K", via="email")
+    assert "the signature 'Jarvis, on behalf of Sam'" in system
+
+
 @pytest.mark.parametrize(
     "request_text",
     [
@@ -256,9 +277,43 @@ def _prompt(**fields):
         "create a message of your own, introduce yourself",
     ],
 )
-def test_introduces_himself_as_jarvis(request_text):
-    system, _ = _prompt(request=request_text)
-    assert "Write as Jarvis, Sam's AI assistant" in system
+def test_an_introduction_says_what_jarvis_does(request_text):
+    assert "what you do for Sam" in _prompt(request=request_text)[0]
+    assert "what you do for Sam" not in _prompt(request="text Chris K hello")[0]
+
+
+def test_the_request_survives_a_question_in_between(world):
+    # Seen live: "which number?" "the first one." -> "I want him to send homework"
+    world.say(
+        "the first one.",
+        True,
+        opened_by="tell Chris K that I want him to send homework",
+        person="Chris K",
+        about="I want him to send homework",
+    )
+    brief = world.briefs[0]
+    assert brief.request == "tell Chris K that I want him to send homework"
+    assert brief.answer == "the first one."
+    _, user = _prompt(request=brief.request, answer=brief.answer)
+    assert brief.request in user and brief.answer in user
+
+
+def test_yes_to_emailing_instead_beats_the_original_text_request(world):
+    args = dict(opened_by="text Chris Papas hello", person="Chris Papas")
+    world.say("yes", via="email", **args)
+    world.say("yes", **args)
+    assert [b.via for b in world.briefs] == ["email", "sms"]
+    world.say("no, text him", opened_by="email Chris Papas", person="Chris Papas")
+    assert world.briefs[2].via == "sms"
+
+
+def test_an_answer_keeps_the_email_and_calendar_of_its_request(world):
+    world.say(
+        "the second one",
+        opened_by="email Chris Papas why I can't come on Friday",
+        person="Chris Papas",
+    )
+    assert world.briefs[0].via == "email" and world.calendar_reads == 1
 
 
 def test_an_introduction_uses_only_the_users_words(world):
@@ -269,13 +324,6 @@ def test_an_introduction_uses_only_the_users_words(world):
     )
     assert world.briefs[0].about == ""
     assert world.briefs[0].request == "Send a message to Chris K Introducing yourself?"
-
-
-def test_otherwise_writes_as_the_user():
-    system, user = _prompt(request="write Chris K a text yourself")
-    assert "Write as Sam, in the first person" in system
-    assert "Never mention Jarvis" in system
-    assert "write Chris K a text yourself" in user
 
 
 def test_calendar_only_when_a_reason_or_time_is_needed(world):
@@ -364,6 +412,19 @@ def test_writer_retries_once_then_gives_up():
         Writer(Engine("", ""), "m")(brief)
 
 
+def test_the_name_is_not_said_twice_in_a_row():
+    class Engine:
+        def generate(self, messages, **kwargs):
+            return {"content": "I write on behalf of Sam. Sam wants Sam's book."}
+
+    def text(pronoun):
+        brief = Brief("Chris K", "sms", "hi", user_name="Sam", user_pronoun=pronoun)
+        return Writer(Engine(), "m")(brief).text
+
+    assert text("he") == "I write on behalf of Sam. He wants Sam's book."
+    assert text("") == "I write on behalf of Sam. Sam wants Sam's book."
+
+
 def test_secrets_are_never_messaged():
     assert check_taint("message_person", TaintSet.from_labels(TaintLabel.SECRET))
 
@@ -375,3 +436,4 @@ def test_registered_with_its_config_section():
     # The registry itself is emptied between tests.
     assert "message_person" in _BUILTIN_TOOL_MODULES
     assert JarvisConfig().messages.user_name == ""
+    assert JarvisConfig().messages.user_pronoun == ""

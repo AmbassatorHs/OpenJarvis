@@ -30,6 +30,8 @@ from openjarvis.tools.message_request import (
     MESSAGE_TOOL,
     asks_to_message,
     one_message_each,
+    opening_request,
+    picks_an_option,
     user_request,
 )
 
@@ -149,8 +151,10 @@ class OrchestratorAgent(ToolUsingAgent):
         context: Optional[AgentContext] = None,
         **kwargs: Any,
     ) -> AgentResult:
-        # Tools such as message_person work from the user's own words.
-        with user_request(input):
+        # Tools such as message_person work from the user's own words, which may
+        # be spread over two turns ("text Billy ..." - "Which one?" - "the first").
+        earlier = context.conversation.messages if context is not None else []
+        with user_request(input, opening_request(earlier)):
             if self._mode == "structured":
                 return self._run_structured(input, context, **kwargs)
             return self._run_function_calling(input, context, **kwargs)
@@ -513,6 +517,7 @@ class OrchestratorAgent(ToolUsingAgent):
         message_tool = (
             [t for t in openai_tools if t["function"]["name"] == MESSAGE_TOOL]
             if asks_to_message(input)
+            or (context and picks_an_option(input, context.conversation.messages))
             else []
         )
 

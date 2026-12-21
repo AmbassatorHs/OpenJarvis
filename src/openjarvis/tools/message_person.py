@@ -24,6 +24,7 @@ from openjarvis.core.types import Message, Role, ToolResult
 from openjarvis.tools._stubs import BaseTool, ToolSpec
 from openjarvis.tools.message_request import (
     asks_to_message,
+    current_opening_request,
     current_user_request,
     message_part,
     says_email,
@@ -38,11 +39,11 @@ _WRITER_MAX_TOKENS = 500
 _EMAIL_ADDRESS = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _PHONE_NUMBER = re.compile(r"^\+?[\d\s\-().]{3,}$")
 # "introducing" is often heard as "it reducing" on calls.
-_AS_JARVIS = re.compile(
-    r"\b(?:introduc\w*|reducing|about|who)\s+(?:yourself|jarvis|you are)\b"
-    r"|\bas jarvis\b|\bon my behalf\b",
+_INTRODUCTION = re.compile(
+    r"\b(?:introduc\w*|reducing|about|who)\s+(?:yourself|jarvis|you are)\b",
     re.IGNORECASE,
 )
+_SAYS_SMS = re.compile(r"\b(?:sms|text)\b", re.IGNORECASE)
 # Judged on the user's own words only: the calendar is private, and the model's
 # notes contain such words by accident.
 _NEEDS_CALENDAR = re.compile(
@@ -100,9 +101,11 @@ class Brief:
     to_name: str
     via: str
     request: str  # the user's own words
+    answer: str = ""  # what they said when Jarvis asked back ("the first one")
     about: str = ""  # the chat model's summary; may be wrong
     calendar: str = ""
     user_name: str = ""
+    user_pronoun: str = ""
     previous: str = ""
     change: str = ""
 
@@ -241,42 +244,69 @@ def _direct_recipient(
 
 
 def writer_messages(brief: Brief) -> List[Message]:
-    """The prompt for the one call that writes the message."""
+    """The prompt for the one call that writes the message.
+
+    Jarvis is the messenger: he says who he is and passes on what the user
+    wants. Small models otherwise copy the order itself ("ask him for ...") or
+    mix up who "I" and "him" are, hence the examples.
+    """
     user = brief.user_name or "the user"
     to = brief.to_name or "the recipient"
     first = to.split()[0] if brief.to_name else ""
+    hey = f"Hey {first}" if first else "Hey"
+    pronoun = brief.user_pronoun or "they"
     kind = "an email" if brief.via == "email" else "a text message"
-    if _AS_JARVIS.search(brief.request or brief.about):
-        owner = f"{brief.user_name}'s" if brief.user_name else "a personal"
-        voice = (
-            f"Write as Jarvis, {owner} AI assistant, saying who you are. You work "
-            f"for {user}, not for {to}: don't call yourself their assistant and "
-            f"don't offer them your services. Say in a few words what you do for "
-            f"{user} (calendar, messages, the computer)."
+    owner = f"{user}'s" if brief.user_name else "a personal"
+    # What the recipient reads; "the user" would mean nothing to them.
+    boss = brief.user_name or "the person I work for"
+    if _INTRODUCTION.search(brief.request or brief.about):
+        purpose = (
+            f"This message introduces you: say that you are {owner} AI assistant "
+            f"(never 'your assistant') and in a few words what you do for {user} "
+            "(calendar, messages, the computer).\n"
         )
     else:
-        voice = (
-            f"Write as {user}, in the first person, talking directly to {to}. "
-            "Never mention Jarvis or an assistant."
-        )
+        purpose = ""
     if brief.via == "email":
         shape = (
             "First line: 'Subject: ' and a short subject. Then an empty line and "
-            "the body, two to five sentences"
-            + (f", signed {brief.user_name}." if brief.user_name else ", no signature.")
+            "the body, two to five sentences. Then an empty line and the signature "
+            + (f"'Jarvis, on behalf of {user}'." if brief.user_name else "'Jarvis'.")
         )
     else:
-        shape = "One to three short sentences, plain text, no signature, no emoji."
+        shape = (
+            "The opening plus one or two short sentences, plain text, no signature, "
+            "no emoji."
+        )
     system = (
-        f"You write {kind} to {to}. Reply with the message only: no quotes, no "
-        f"comments, no alternatives, no placeholders like [name].\n{voice}\n{shape}\n"
-        f"It goes to {to} only: anyone else the user names gets their own message.\n"
-        "Sound like a real person writing to someone they know: warm, simple, to "
-        "the point" + (f", greeting them as {first}" if first else "") + ".\n"
-        "Say what the user asked for and nothing they didn't: never invent plans, "
-        "questions, reasons, times or places. If they gave no topic, write a "
-        "friendly hello and ask how they are. If they gave the exact words, keep "
-        "them.\n"
+        f"You are Jarvis, {owner} AI assistant, and you write {kind} to {to} "
+        f"on behalf of {user}. Reply with the message only: no quotes, no comments, "
+        "no alternatives, no placeholders like [name].\n"
+        f"Begin like this, translated if the message is not in English: '{hey}, this "
+        f"is Jarvis, I am reaching out on behalf of {boss}.' Then pass on what "
+        f"{user} wants, in your own words, and stop.\n"
+        f"The user's words are an instruction to you, not text to copy. In them "
+        f"'I', 'me' and 'my' are {user}, and 'him', 'her' or 'them' is usually {to}. "
+        f"In the message, 'I' is you, Jarvis; {user} is '{boss}' or '{pronoun}'; "
+        f"{to} is 'you'.\n"
+        "Examples of passing on, for a user called Alex ('they'):\n"
+        "- 'ask her for the keys' -> Alex would like you to give them the keys.\n"
+        "- 'tell him I'm running late' -> Alex asked me to let you know that they "
+        "are running late.\n"
+        "- 'let her know I can't come on Monday' -> Alex can't come on Monday.\n"
+        "- 'ask him if he saw my note' -> Alex would like to know if you saw their "
+        "note.\n"
+        "- 'send her a message saying good luck, be nice' -> Alex wishes you the "
+        "best of luck!\n"
+        "- 'send him a message' -> Alex says hello and hopes you are well.\n"
+        f"{purpose}{shape}\n"
+        f"It goes to {to} only: anyone else the user names gets their own message. "
+        f"You work for {user}, not for {to}: don't offer them your services.\n"
+        "Sound warm and polite, but get straight to the point, without filler. Say "
+        "what the user asked for and nothing they didn't: never invent plans, "
+        "questions, reasons, times or "
+        f"places. If they gave no topic, say that {boss} says hello and hopes they "
+        "are well. If they gave the exact words, quote them as theirs.\n"
         + (
             "If they want a reason given and you find none below, say only that "
             "something came up.\n"
@@ -286,14 +316,16 @@ def writer_messages(brief: Brief) -> List[Message]:
         + "Only if the message is supposed to pass on information you were not "
         "given (a forecast, a price, a result), reply 'NEED: ' and what is "
         "missing.\n"
-        f"'I' and 'my' in the user's words mean {user}. Write in the language the "
-        "user used, unless they ask for another."
+        "Write in the language the user used, unless they ask for another."
     )
-    parts = [f"The user told Jarvis: {brief.request or brief.about}"]
-    if brief.about and brief.request and brief.about not in brief.request:
+    parts = [f"{user}'s instruction to you: {brief.request or brief.about}"]
+    if brief.answer:
         parts.append(
-            "Jarvis's notes (use only what fits the user's words): " + brief.about
+            "You asked something back, probably which contact or number to use. "
+            f"The answer was: {brief.answer}"
         )
+    if brief.about and brief.request and brief.about not in brief.request:
+        parts.append("Your notes (use only what fits the instruction): " + brief.about)
     if brief.calendar:
         parts.append(
             f"{user}'s calendar, only for a reason or time the user wants to give; "
@@ -303,13 +335,41 @@ def writer_messages(brief: Brief) -> List[Message]:
     if brief.change:
         parts.append(f"Your last version:\n{brief.previous}")
         parts.append(
-            f"The user answered: {brief.change}\nRewrite it with exactly that change."
+            f"{user} wants this changed (an instruction too, not text to copy): "
+            f"{brief.change}\nIn it, 'I' and 'me' are {user} and 'you' is you, Jarvis. "
+            "Rewrite the message with exactly that change. You stay the messenger: "
+            "it is still Jarvis writing."
         )
-    parts.append(f"Write the message to {to}, and only to {to}, now.")
+    last = (
+        f"Write the message to {to}, and only to {to}, now, in the language of the "
+        "instruction."
+    )
+    if not purpose:
+        # Without this, "I can't make it" was passed on as Jarvis's own.
+        last += (
+            f" After the opening, go on with '{boss} ...': whatever {user} says about "
+            f"'I' or 'me' is about {boss}, not about you."
+        )
+    parts.append(last)
     return [
         Message(role=Role.SYSTEM, content=system),
         Message(role=Role.USER, content="\n\n".join(parts)),
     ]
+
+
+def _use_pronoun(text: str, brief: Brief) -> str:
+    """ "on behalf of Sam. Sam would like" -> "on behalf of Sam. He would like".
+    Done here because asking the model for it made it mix up who is who. "They"
+    would need other verb forms, so there the name stays."""
+    name, pronoun = brief.user_name, brief.user_pronoun.lower()
+    if not name or pronoun not in ("he", "she"):
+        return text
+    return re.sub(
+        rf"(\bon behalf of {re.escape(name)}[.!]\s+){re.escape(name)}(?=\s)",
+        lambda m: m.group(1) + pronoun.capitalize(),
+        text,
+        count=1,
+    )
 
 
 def read_draft(raw: str, via: str) -> Draft:
@@ -366,14 +426,15 @@ class Writer:
                 result = self._engine.generate(
                     messages,
                     model=self._model,
-                    temperature=0.7,
+                    temperature=0.3,
                     max_tokens=_WRITER_MAX_TOKENS,
                     chat_template_kwargs={"enable_thinking": False},
                 )
             try:
                 if result.get("finish_reason") == "length":
                     raise MessageError("The message came out far too long.")
-                return read_draft(result.get("content") or "", brief.via)
+                draft = read_draft(result.get("content") or "", brief.via)
+                return replace(draft, text=_use_pronoun(draft.text, brief))
             except MissingFact:
                 raise
             except MessageError as exc:
@@ -436,6 +497,7 @@ class MessagePersonTool(BaseTool):
         sms: Optional[SmsSendTool] = None,
         email: Any = None,
         user_name: Optional[str] = None,
+        user_pronoun: Optional[str] = None,
     ) -> None:
         if contacts is None:
             from openjarvis.tools.google_live import list_contacts
@@ -447,6 +509,7 @@ class MessagePersonTool(BaseTool):
         self._sms = sms or SmsSendTool()
         self._email = email
         self._user_name = user_name
+        self._user_pronoun = user_pronoun
 
     @property
     def spec(self) -> ToolSpec:
@@ -497,20 +560,29 @@ class MessagePersonTool(BaseTool):
             success=False,
         )
 
-    def _name(self) -> str:
-        if self._user_name is None:
+    def _user(self) -> Tuple[str, str]:
+        """The user's name and pronoun, from the config unless given."""
+        if self._user_name is None or self._user_pronoun is None:
             from openjarvis.core.config import load_config
 
-            self._user_name = _one_line(load_config().messages.user_name, 60)
-        return self._user_name
+            config = load_config().messages
+            if self._user_name is None:
+                self._user_name = _one_line(config.user_name, 60)
+            if self._user_pronoun is None:
+                self._user_pronoun = _one_line(config.user_pronoun, 20)
+        return self._user_name, self._user_pronoun
 
     @staticmethod
-    def _via(asked: str, request: str) -> str:
+    def _via(asked: str, request: str, answer: str) -> str:
         """SMS unless the user said email. The model's word only counts when the
         user's own is not a fresh request (a "yes" to "shall I email them?")."""
-        if request and says_email(request):
+        if says_email(answer):
             return "email"
-        if asked == "email" and not asks_to_message(request):
+        if _SAYS_SMS.search(answer):
+            return "sms"
+        if says_email(request):
+            return "email"
+        if asked == "email" and (answer or not asks_to_message(request)):
             return "email"
         return "sms"
 
@@ -520,12 +592,16 @@ class MessagePersonTool(BaseTool):
     def _prepare(self, **params: Any) -> ApprovalRequest:
         person = _one_line(params.get("person"), 120)
         about = str(params.get("about") or "").strip()
-        request = current_user_request()
-        via = self._via(str(params.get("via") or "").lower(), request)
+        request, answer = current_user_request(), ""
+        opening = current_opening_request()
+        if opening and not asks_to_message(request):
+            # "the first one": the request itself came before Jarvis's question.
+            request, answer = opening, request
+        via = self._via(str(params.get("via") or "").lower(), request, answer)
         to = _direct_recipient(person, via, self._contacts) or pick_recipient(
             person, via, self._contacts()
         )
-        introduction = bool(_AS_JARVIS.search(request))
+        introduction = bool(_INTRODUCTION.search(request))
         if introduction and asks_to_message(request):
             about = ""  # the model only adds "your new assistant" to these
         calendar = ""
@@ -533,13 +609,16 @@ class MessagePersonTool(BaseTool):
             calendar = self._calendar()
             if calendar and asks_to_message(request):
                 about = ""  # the calendar itself beats the model's reading of it
+        user_name, user_pronoun = self._user()
         brief = Brief(
             to_name=_one_line(to.name, 60),
             via=to.via,
             request=message_part(request),
+            answer=answer,
             about=about,
             calendar=calendar,
-            user_name=self._name(),
+            user_name=user_name,
+            user_pronoun=user_pronoun,
         )
         return self._ask(to, brief, self._writer(brief))
 

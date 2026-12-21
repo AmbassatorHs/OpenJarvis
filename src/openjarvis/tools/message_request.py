@@ -12,12 +12,17 @@ import contextvars
 import json
 import re
 from contextlib import contextmanager
-from typing import Any, Iterator
+from typing import Any, Iterator, Sequence
+
+from openjarvis.core.types import Message, Role
 
 MESSAGE_TOOL = "message_person"
 
 _request: contextvars.ContextVar[str] = contextvars.ContextVar(
     "openjarvis_user_request", default=""
+)
+_opening: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "openjarvis_opening_request", default=""
 )
 
 # The note put in front of a spoken request for the model ("[Live voice …]").
@@ -107,13 +112,55 @@ def one_message_each(calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return kept
 
 
+def opening_request(earlier: Sequence[Message]) -> str:
+    """The "message X" request that Jarvis is still asking the user about.
+
+    After "which number?" the user only says "the first one"; what the message
+    is about was said before. "" when Jarvis's last reply was not a question.
+    """
+    for message in reversed(earlier):
+        if message.role == Role.ASSISTANT:
+            if not re.search(r"[?;\u037e]", message.text or ""):
+                return ""
+        elif message.role == Role.USER and asks_to_message(message.text or ""):
+            return _own_words(message.text)
+    return ""
+
+
+_NO = re.compile(
+    r"\b(?:no|not|don't|never|cancel|stop|forget|wait|what|who|when|where|why|how)\b",
+    re.IGNORECASE,
+)
+_PICK = re.compile(
+    r"^\W*(?:(?:it|is|it's|use|try|take|to|the|jarvis|please)\W+)*"
+    r"(?:first|second|third|fourth|fifth|last|1st|2nd|3rd|yes|yeah|yep|sure)\b",
+    re.IGNORECASE,
+)
+
+
+def picks_an_option(answer: str, earlier: Sequence[Message]) -> bool:
+    """True when ``answer`` only settles Jarvis's question about a message:
+    "the first one", a yes, or a name or number he had just listed."""
+    answer = _own_words(answer)
+    words = re.findall(r"\w+", answer.casefold())
+    if not 0 < len(words) <= 8 or _NO.search(answer) or not opening_request(earlier):
+        return False
+    if _PICK.match(answer):
+        return True
+    asked = next(m.text for m in reversed(earlier) if m.role == Role.ASSISTANT)
+    return set(words) <= set(re.findall(r"\w+", asked.casefold()))
+
+
 @contextmanager
-def user_request(text: str) -> Iterator[None]:
-    """Make the user's own words available to tools during one request."""
+def user_request(text: str, opened_by: str = "") -> Iterator[None]:
+    """Make the user's own words available to tools during one request.
+    ``opened_by``: the earlier request that ``text`` answers a question about."""
     token = _request.set(_own_words(text))
+    opening = _opening.set(_own_words(opened_by))
     try:
         yield
     finally:
+        _opening.reset(opening)
         _request.reset(token)
 
 
@@ -121,12 +168,19 @@ def current_user_request() -> str:
     return _request.get()
 
 
+def current_opening_request() -> str:
+    return _opening.get()
+
+
 __all__ = [
     "MESSAGE_TOOL",
     "asks_to_message",
+    "current_opening_request",
     "current_user_request",
     "message_part",
     "one_message_each",
+    "opening_request",
+    "picks_an_option",
     "says_email",
     "user_request",
 ]

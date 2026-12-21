@@ -127,3 +127,38 @@ def test_tools_see_the_users_words_even_in_parallel_calls():
     agent.run("[Live voice call. Be short.] text Anna hi")
     assert seen == ["text Anna hi"] * 3
     assert current_user_request() == ""
+
+
+def test_an_answer_to_a_question_brings_the_request_with_it():
+    from openjarvis.agents._stubs import AgentContext
+    from openjarvis.core.types import Message, Role
+    from openjarvis.tools.message_request import current_opening_request
+
+    seen = []
+
+    class _Spy(_Tool):
+        @property
+        def spec(self):
+            return ToolSpec(
+                name=self.tool_id, description="", requires_confirmation=True
+            )
+
+        def needs_confirmation(self, params):
+            seen.append((current_user_request(), current_opening_request()))
+            return False
+
+    context = AgentContext()
+    ask = "text Billy that I want his homework"
+    context.conversation.add(Message(role=Role.USER, content=ask))
+    context.conversation.add(Message(role=Role.ASSISTANT, content="Which Billy?"))
+    engine = _Engine(["message_person"], "Sent.")
+    agent = OrchestratorAgent(engine, "m", tools=[_Spy("message_person")])
+    agent.run("the first one", context=context)
+    assert seen == [("the first one", ask)]
+    # Picking one of Jarvis's options leads straight to the tool as well.
+    assert engine.offers[0] == ("required", ["message_person"])
+
+    engine = _Engine("All right, I won't.")
+    agent = OrchestratorAgent(engine, "m", tools=[_Spy("message_person")])
+    agent.run("never mind", context=context)
+    assert engine.offers == [(None, ["message_person"])]

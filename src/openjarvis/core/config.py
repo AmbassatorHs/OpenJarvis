@@ -1792,9 +1792,11 @@ class SmsConfig:
 class MessagesConfig:
     """How ``message_person`` writes messages for the user."""
 
-    # Your name, for when Jarvis introduces himself ("Anna's assistant") or an
-    # email needs a signature. Empty: he does without.
+    # Your name: Jarvis writes as your assistant, "on behalf of Anna". Empty: he
+    # does without.
     user_name: str = ""
+    # How messages refer to you: "he", "she" or "they" (also when empty).
+    user_pronoun: str = ""
 
 
 @dataclass(slots=True)

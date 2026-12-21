@@ -6,11 +6,14 @@ import json
 
 import pytest
 
+from openjarvis.core.types import Message, Role
 from openjarvis.discord_voice.conversation import voice_query
 from openjarvis.tools.message_request import (
     asks_to_message,
     current_user_request,
     one_message_each,
+    opening_request,
+    picks_an_option,
     says_email,
     user_request,
 )
@@ -113,3 +116,51 @@ def test_user_request_is_scoped():
         # The note for the model is not the user's words.
         assert current_user_request() == "text Anna hi"
     assert current_user_request() == ""
+
+
+def _talk(*lines):
+    roles = (Role.USER, Role.ASSISTANT)
+    return [Message(role=roles[i % 2], content=t) for i, t in enumerate(lines)]
+
+
+def test_an_answer_belongs_to_the_request_that_was_asked_about():
+    ask = "send a message to Billy telling him that I want homework"
+    assert opening_request(_talk(ask, "Which number?")) == ask
+    assert opening_request(_talk("[Live voice] " + ask, "Which number?")) == ask
+    # Two questions in a row.
+    again = _talk(ask, "Which number?", "the mobile", "Which of the two?")
+    assert opening_request(again) == ask
+
+
+def test_a_finished_request_is_not_dragged_along():
+    ask = "send a message to Billy telling him that I want homework"
+    assert opening_request(_talk(ask, "Done, it is sent.")) == ""
+    assert opening_request(_talk(ask, "Sent.", "tell me a joke", "Another?")) == ""
+    assert opening_request(_talk("what's the weather", "Which city?")) == ""
+    assert opening_request([]) == ""
+
+
+@pytest.mark.parametrize(
+    "answer, picks",
+    [
+        ("is the first one.", True),
+        ("The second", True),
+        ("use the last one please", True),
+        ("Chris Papas", True),
+        ("Papas.", True),
+        ("+306900000002", True),
+        ("yes", True),
+        ("never mind", False),
+        ("no", False),
+        ("no, not the first one", False),
+        ("what's the weather today?", False),
+        ("who is Chris Papas?", False),
+        ("", False),
+    ],
+)
+def test_picks_an_option(answer, picks):
+    asked = _talk(
+        "text Chris hello", "Chris K (+306900000001) or Chris Papas (+306900000002)?"
+    )
+    assert picks_an_option(answer, asked) is picks
+    assert not picks_an_option(answer, _talk("tell me a joke", "Another one?"))
