@@ -1,8 +1,8 @@
 """Voice-ID selection for chat TTS.
 
 Voice IDs are not portable between backends. These tests pin the rule that a
-configured voice is only ever handed to the backend it belongs to, so a Kokoro
-ID like ``bm_george`` can never reach OpenAI or Cartesia on fallback.
+configured voice is only ever handed to the backend it belongs to, so an
+ElevenLabs voice ID can never reach OpenAI or Cartesia on fallback.
 """
 
 from __future__ import annotations
@@ -16,8 +16,8 @@ from openjarvis.cli._voice_chat import _BACKEND_DEFAULT_VOICE, VoiceSession
 
 @dataclass
 class _Speech:
-    tts_backend: str = "kokoro"
-    voice_id: str = "bm_george"
+    tts_backend: str = "elevenlabs"
+    voice_id: str = "my-elevenlabs-voice"
     voice_speed: float = 1.0
 
 
@@ -36,15 +36,15 @@ def _session(**kwargs) -> VoiceSession:
 
 
 def test_configured_voice_used_for_its_own_backend():
-    voice_id, speed = _session().voice_for_backend(_Backend("kokoro"))
-    assert voice_id == "bm_george"
+    voice_id, speed = _session().voice_for_backend(_Backend("elevenlabs"))
+    assert voice_id == "my-elevenlabs-voice"
     assert speed == 1.0
 
 
 @pytest.mark.parametrize("other", ["openai_tts", "cartesia", "unknown"])
-def test_kokoro_voice_never_leaks_to_other_backends(other):
+def test_configured_voice_never_leaks_to_other_backends(other):
     voice_id, _ = _session().voice_for_backend(_Backend(other))
-    assert voice_id != "bm_george"
+    assert voice_id != "my-elevenlabs-voice"
     assert voice_id == _BACKEND_DEFAULT_VOICE.get(other, "")
 
 
@@ -60,15 +60,14 @@ def test_openai_fallback_gets_a_voice_openai_accepts():
 def test_cartesia_voice_routes_back_to_cartesia_only():
     session = _session(tts_backend="cartesia", voice_id="a-cartesia-uuid")
     assert session.voice_for_backend(_Backend("cartesia"))[0] == "a-cartesia-uuid"
-    # ...and must not be handed to Kokoro, which would mis-map its lang code.
-    assert session.voice_for_backend(_Backend("kokoro"))[0] == "bm_george"
+    # ...and must not be handed to ElevenLabs, which would 404 on it.
+    assert session.voice_for_backend(_Backend("elevenlabs"))[0] == (
+        "6WwXjDDEMyNmFG95zycZ"
+    )
 
 
 def test_elevenlabs_fallback_uses_george_replacement():
-    session = _session(
-        tts_backend="kokoro",
-        voice_id="bm_george",
-    )
+    session = _session(tts_backend="openai_tts", voice_id="nova")
     voice_id, _ = session.voice_for_backend(_Backend("elevenlabs"))
     assert voice_id == "6WwXjDDEMyNmFG95zycZ"
 
@@ -90,7 +89,7 @@ def test_warning_emitted_once_per_backend():
     assert len(printed) == 1
 
 
-@pytest.mark.parametrize("preferred", ["kokoro", "openai_tts", "cartesia"])
+@pytest.mark.parametrize("preferred", ["elevenlabs", "openai_tts", "cartesia"])
 def test_configured_backend_is_tried_before_healthy_fallbacks(monkeypatch, preferred):
     import openjarvis.speech  # noqa: F401
     from openjarvis.core.registry import TTSRegistry
@@ -148,10 +147,10 @@ def test_synthesis_failure_falls_back_without_retrying_or_leaking_voice(monkeypa
     speak("First reply", Console(), session)
     speak("Second reply", Console(), session)
 
-    assert checked == ["openai_tts", "kokoro"]
+    assert checked == ["openai_tts", "elevenlabs"]
     assert spoken == [
         ("openai_tts", "nova"),
-        ("kokoro", "bm_george"),
-        ("kokoro", "bm_george"),
+        ("elevenlabs", "6WwXjDDEMyNmFG95zycZ"),
+        ("elevenlabs", "6WwXjDDEMyNmFG95zycZ"),
     ]
     assert played == [b"wav", b"wav"]

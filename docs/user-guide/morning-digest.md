@@ -117,8 +117,7 @@ voice_id = "6WwXjDDEMyNmFG95zycZ"  # Eldrin
 
 Cloud text-to-speech sends the digest narrative, which can contain personal
 information from connectors, to the provider. `--text-only` skips playback
-and still generates audio. To synthesize locally, select `tts_backend = "kokoro"`
-with an installed Kokoro backend and a Kokoro voice ID.
+and still generates audio.
 
 ### 6. Run your first digest
 

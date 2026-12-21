@@ -56,7 +56,7 @@ def test_tts_tool_empty_text():
     assert result.success is False
 
 
-def _mock_backend(voice_id="af_heart", fmt="wav"):
+def _mock_backend(voice_id="backend-default-voice", fmt="wav"):
     """A registry whose backend echoes the voice_id it was actually called with."""
     from openjarvis.speech.tts import TTSResult
 
@@ -81,8 +81,8 @@ def _mock_backend(voice_id="af_heart", fmt="wav"):
 
 def test_tts_omits_unset_voice_id_and_speed(tmp_path):
     """Unset optional params must not be forwarded, so the backend's own
-    defaults win. Forwarding voice_id="" / speed=1.0 is the #971 bug: it makes
-    kokoro (which defaults voice_id to "af_heart") 404 on an empty voice."""
+    defaults win. Forwarding voice_id="" / speed=1.0 is the #971 bug: it
+    overrides the backend's default voice with an empty one."""
     from openjarvis.tools.text_to_speech import TextToSpeechTool
 
     tool = TextToSpeechTool()
@@ -97,7 +97,9 @@ def test_tts_omits_unset_voice_id_and_speed(tmp_path):
             side_effect=RuntimeError("no config"),
         ),
     ):
-        result = tool.execute(text="hello", backend="kokoro", output_dir=str(tmp_path))
+        result = tool.execute(
+            text="hello", backend="elevenlabs", output_dir=str(tmp_path)
+        )
 
     assert result.success is True
     call_kwargs = backend.synthesize.call_args.kwargs
@@ -114,7 +116,7 @@ def test_tts_forwards_explicit_voice_id_and_speed(tmp_path):
     with patch("openjarvis.tools.text_to_speech.TTSRegistry", registry):
         tool.execute(
             text="hello",
-            backend="kokoro",
+            backend="elevenlabs",
             voice_id="bf_emma",
             speed=1.3,
             output_dir=str(tmp_path),
@@ -133,7 +135,9 @@ def test_tts_forwards_zero_speed(tmp_path):
     registry, backend = _mock_backend()
 
     with patch("openjarvis.tools.text_to_speech.TTSRegistry", registry):
-        tool.execute(text="hello", backend="kokoro", speed=0, output_dir=str(tmp_path))
+        tool.execute(
+            text="hello", backend="elevenlabs", speed=0, output_dir=str(tmp_path)
+        )
 
     assert backend.synthesize.call_args.kwargs["speed"] == 0.0
 
@@ -147,10 +151,10 @@ def test_tts_unique_filenames_no_overwrite(tmp_path):
 
     with patch("openjarvis.tools.text_to_speech.TTSRegistry", registry):
         first = tool.execute(
-            text="same line", backend="kokoro", output_dir=str(tmp_path)
+            text="same line", backend="elevenlabs", output_dir=str(tmp_path)
         )
         second = tool.execute(
-            text="same line", backend="kokoro", output_dir=str(tmp_path)
+            text="same line", backend="elevenlabs", output_dir=str(tmp_path)
         )
 
     assert first.content != second.content

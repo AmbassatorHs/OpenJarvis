@@ -17,7 +17,7 @@ from openjarvis.speech.tts import TTSResult
 
 @dataclass
 class _Speech:
-    tts_backend: str = "kokoro"
+    tts_backend: str = "elevenlabs"
     voice_id: str = "pm_alex"
     voice_speed: float = 0.9
 
@@ -36,7 +36,7 @@ class _Console:
 
 
 class _Backend:
-    def __init__(self, backend_id: str = "kokoro", fail_on: str | None = None):
+    def __init__(self, backend_id: str = "elevenlabs", fail_on: str | None = None):
         self.backend_id = backend_id
         self.fail_on = fail_on
         self.spoken: list[tuple[str, dict]] = []
@@ -116,26 +116,24 @@ def test_speak_stops_without_fallback_when_a_later_chunk_fails(monkeypatch):
     assert any("Voice playback stopped" in message for message in console.messages)
 
 
-def test_warm_up_loads_stt_model_and_local_tts_voice(monkeypatch):
+def test_warm_up_loads_stt_model(monkeypatch):
     loaded = []
 
     class SttBackend:
         def _ensure_model(self):
             loaded.append("stt")
 
-    backend = _Backend("kokoro")
-    session = _session(monkeypatch, backend)
+    session = _session(monkeypatch, _Backend())
     monkeypatch.setattr(session, "get_stt_backend", lambda: SttBackend())
 
     session._warm_up()
 
     assert loaded == ["stt"]
-    assert [text for text, _ in backend.spoken] == ["Ok."]
-    assert backend.spoken[0][1]["voice_id"] == "pm_alex"
 
 
-def test_warm_up_never_calls_billed_tts_backends(monkeypatch):
-    backend = _Backend("openai_tts")
+@pytest.mark.parametrize("backend_id", ["elevenlabs", "openai_tts", "cartesia"])
+def test_warm_up_never_calls_billed_tts_backends(monkeypatch, backend_id):
+    backend = _Backend(backend_id)
     session = _session(monkeypatch, backend)
     monkeypatch.setattr(session, "get_stt_backend", lambda: None)
 

@@ -105,6 +105,16 @@ def _no_update_check(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _no_real_elevenlabs_key_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Never let a developer's real ElevenLabs key file reach a test."""
+    from openjarvis.speech import elevenlabs_tts
+
+    monkeypatch.setattr(
+        elevenlabs_tts, "_KEY_FILE", _TEST_HOME / "no-elevenlabs-key.env"
+    )
+
+
+@pytest.fixture(autouse=True)
 def _isolated_openjarvis_home(monkeypatch: pytest.MonkeyPatch) -> None:
     """Re-assert OPENJARVIS_HOME and clear load_config()'s cache per test.
 

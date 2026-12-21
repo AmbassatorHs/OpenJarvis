@@ -1644,10 +1644,10 @@ class SpeechConfig:
     # Text-to-speech. ``voice_id`` is interpreted by ``tts_backend`` only --
     # voice IDs are not portable between backends, so if voice output falls
     # back to a different backend that backend's own default voice is used.
-    # Kokoro IDs: bm_george / bm_lewis (British male), bf_emma / bf_isabella
-    # (British female), af_* / am_* (American).
-    tts_backend: str = "kokoro"  # "kokoro", "openai_tts", "cartesia", "elevenlabs"
-    voice_id: str = "bm_george"
+    # Empty ``voice_id`` = the backend's own default voice. ElevenLabs needs
+    # ELEVENLABS_API_KEY or ~/.config/openjarvis/elevenlabs.env.
+    tts_backend: str = "elevenlabs"  # "elevenlabs", "openai_tts", "cartesia"
+    voice_id: str = ""
     voice_speed: float = 1.0
     # Barge-in: keep listening while a reply is spoken and stop talking as
     # soon as the user speaks over it. ``barge_in_threshold`` is the mic RMS

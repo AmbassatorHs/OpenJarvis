@@ -221,7 +221,7 @@ def _unresolved_tts_app():
     app.include_router(speech_router)
     app.state.config = SimpleNamespace(
         speech=SimpleNamespace(
-            tts_backend="kokoro", voice_id="bm_george", voice_speed=1.0
+            tts_backend="elevenlabs", voice_id="my-elevenlabs-voice", voice_speed=1.0
         )
     )
     return app
@@ -362,7 +362,7 @@ async def test_concurrent_tts_health_requests_share_resolution(mock_tts_backend)
             )
 
     assert all(response.json()["available"] is True for response in responses)
-    mock_discover.assert_called_once_with("kokoro")
+    mock_discover.assert_called_once_with("elevenlabs")
 
 
 @pytest.mark.asyncio
@@ -408,12 +408,15 @@ def test_voice_id_not_reused_across_backends(mock_tts_backend):
 
     config = SimpleNamespace(
         speech=SimpleNamespace(
-            tts_backend="kokoro", voice_id="bm_george", voice_speed=1.0
+            tts_backend="elevenlabs", voice_id="my-elevenlabs-voice", voice_speed=1.0
         )
     )
     client = _tts_app(mock_tts_backend, config=config)
 
     client.post("/v1/speech/synthesize", json={"text": "Hallo"})
 
-    # Backend is mock_tts, not the configured kokoro, so bm_george must not leak.
-    assert mock_tts_backend.synthesize.call_args.kwargs["voice_id"] != "bm_george"
+    # Backend is mock_tts, not the configured ElevenLabs, so its voice must not leak.
+    assert (
+        mock_tts_backend.synthesize.call_args.kwargs["voice_id"]
+        != "my-elevenlabs-voice"
+    )

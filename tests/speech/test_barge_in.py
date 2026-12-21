@@ -129,8 +129,8 @@ def test_interruption_command():
 
 @dataclass
 class _Speech:
-    tts_backend: str = "kokoro"
-    voice_id: str = "bm_george"
+    tts_backend: str = "elevenlabs"
+    voice_id: str = "my-elevenlabs-voice"
     voice_speed: float = 1.0
     language: str = "en"
     barge_in: bool = True
@@ -151,7 +151,7 @@ class _Console:
 
 
 class _Tts:
-    backend_id = "kokoro"
+    backend_id = "elevenlabs"
 
     def synthesize(self, text, **kwargs):
         return TTSResult(audio=text.encode(), sample_rate=24000, format="wav")

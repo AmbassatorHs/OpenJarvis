@@ -1279,7 +1279,7 @@ async def _resolve_tts_backend(request: Request):
     if getattr(app.state, "tts_resolved", False):
         return getattr(app.state, "tts_backend", None)
 
-    # The first health probe can load Kokoro's model. A shared task keeps that
+    # Resolving the backend can block (imports, config). A shared task keeps that
     # work off the event loop and coalesces concurrent probes, including when
     # the backend is unavailable. A later request may retry that failure.
     task = getattr(app.state, "tts_resolution_task", None)

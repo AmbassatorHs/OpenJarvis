@@ -1,16 +1,19 @@
 """ElevenLabs text-to-speech backend.
 
 Uses the ElevenLabs REST API for high-quality multilingual voice synthesis.
-Requires ELEVENLABS_API_KEY environment variable or config.
+The API key comes from the ``api_key`` argument, the ELEVENLABS_API_KEY
+environment variable, or ``ELEVENLABS_API_KEY=...`` in ``_KEY_FILE`` (keep it
+chmod 600) -- the file lets services and the desktop launcher share one key
+without putting it in config.toml or unit files.
 """
 
 from __future__ import annotations
 
 import io
 import os
-import re
 import wave
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any, List, TypeVar
 
 import httpx
@@ -23,9 +26,11 @@ _ELEVENLABS_API_BASE = "https://api.elevenlabs.io/v1"
 # Eldrin, ElevenLabs' recommended replacement for the retiring George voice.
 _DEFAULT_VOICE_ID = "6WwXjDDEMyNmFG95zycZ"
 
-# Kokoro-style IDs ("bm_george", "pf_dora"). SpeechConfig.voice_id defaults to
-# a Kokoro voice, so it can reach this backend; ElevenLabs would 404 on it.
-_KOKORO_VOICE_RE = re.compile(r"^[a-z][fm]_[a-z]+$")
+# Flash v2.5: low latency and half the credits of multilingual v2, which
+# suits a spoken assistant. ELEVENLABS_MODEL overrides it.
+_DEFAULT_MODEL = "eleven_flash_v2_5"
+
+_KEY_FILE = Path("~/.config/openjarvis/elevenlabs.env")
 
 _PCM_SAMPLE_RATE = 24000
 _OUTPUT_FORMATS = {
@@ -42,6 +47,22 @@ def _normalize_api_key(value: str) -> str:
         # Reject unsupported header characters without echoing the credential.
         raise ValueError("ElevenLabs API key contains unsupported characters")
     return key
+
+
+def _key_from_file(path: Path | None = None) -> str:
+    """``ELEVENLABS_API_KEY`` from a ``KEY=value`` file; missing file -> ""."""
+    try:
+        lines = (path or _KEY_FILE).expanduser().read_text("utf-8").splitlines()
+    except OSError:
+        return ""
+    for line in lines:
+        key, sep, value = line.strip().removeprefix("export ").partition("=")
+        if sep and key.strip() == "ELEVENLABS_API_KEY":
+            value = value.strip()
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+                value = value[1:-1]
+            return value
+    return ""
 
 
 def _request(
@@ -102,7 +123,7 @@ def _elevenlabs_synthesize(
     api_key: str,
     text: str,
     voice_id: str,
-    model: str = "eleven_multilingual_v2",
+    model: str = _DEFAULT_MODEL,
     output_format: str = "mp3",
     speed: float = 1.0,
 ) -> bytes:
@@ -137,11 +158,9 @@ class ElevenLabsTTSBackend(TTSBackend):
         self, *, api_key: str = "", model: str = "", voice_id: str = ""
     ) -> None:
         self._api_key = _normalize_api_key(
-            api_key or os.environ.get("ELEVENLABS_API_KEY", "")
+            api_key or os.environ.get("ELEVENLABS_API_KEY", "") or _key_from_file()
         )
-        self._model = model or os.environ.get(
-            "ELEVENLABS_MODEL", "eleven_multilingual_v2"
-        )
+        self._model = model or os.environ.get("ELEVENLABS_MODEL", _DEFAULT_MODEL)
         self._voice_id = voice_id or os.environ.get("ELEVENLABS_VOICE_ID", "")
 
     def synthesize(
@@ -155,8 +174,6 @@ class ElevenLabsTTSBackend(TTSBackend):
         if not self._api_key:
             raise RuntimeError("ELEVENLABS_API_KEY not set")
 
-        if _KOKORO_VOICE_RE.match(voice_id):
-            voice_id = ""
         voice_id = voice_id or self._voice_id or _DEFAULT_VOICE_ID
         fmt = output_format if output_format in _OUTPUT_FORMATS else "mp3"
 

@@ -115,10 +115,9 @@ desktop = [
     "sounddevice>=0.5",
     "soundfile>=0.12",
 ]
-# Local neural TTS. Kokoro pulls spacy/misaki for G2P; espeak-ng must also be
-# present on PATH (brew install espeak-ng) for out-of-dictionary words.
+# Audio playback and recording for spoken replies (speech/voice_io.py).
+# Synthesis itself is a cloud API (ElevenLabs, OpenAI TTS or Cartesia).
 voice = [
-    "kokoro>=0.9",
     "soundfile>=0.12",
     "sounddevice>=0.5",  # play_wav / record_until_silence in speech/voice_io.py
     "numpy>=1.24",

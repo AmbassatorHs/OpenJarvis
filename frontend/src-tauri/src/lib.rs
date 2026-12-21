@@ -1541,9 +1541,8 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
             "desktop-native",
             // Install what is missing while retaining unrelated packages.
             // Optional features are opt-in installs on top of
-            // this set: spoken replies need `uv sync --inexact --extra voice`,
-            // and Kokoro downloads its spaCy English model at first use. An
-            // exact sync would uninstall both on every app launch, so voice
+            // this set: spoken replies need `uv sync --inexact --extra voice`.
+            // An exact sync would uninstall it on every app launch, so voice
             // output would silently disappear again after each restart.
             "--inexact",
         ])

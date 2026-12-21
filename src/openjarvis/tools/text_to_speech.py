@@ -42,7 +42,7 @@ class TextToSpeechTool(BaseTool):
                     "backend": {
                         "type": "string",
                         "description": (
-                            "TTS backend (cartesia, elevenlabs, kokoro, openai_tts)."
+                            "TTS backend (cartesia, elevenlabs, openai_tts)."
                         ),
                     },
                     "output_dir": {
@@ -105,11 +105,8 @@ class TextToSpeechTool(BaseTool):
         backend_cls = TTSRegistry.get(backend_key)
         backend = backend_cls()
 
-        # Only forward parameters the caller (or config) actually set. Passing
-        # voice_id="" or speed=1.0 unconditionally overrides each backend's own
-        # default value: kokoro's synthesize() defaults voice_id to "af_heart",
-        # and an empty string overrides it so the local backend is asked for a
-        # voice named "" and 404s while paid backends happen to tolerate it.
+        # Only forward parameters the caller (or config) actually set, so each
+        # backend keeps its own default voice and speed.
         synth_kwargs: dict[str, Any] = {}
         if voice_id:
             synth_kwargs["voice_id"] = voice_id

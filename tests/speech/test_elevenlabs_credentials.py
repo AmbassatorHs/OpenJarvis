@@ -138,3 +138,29 @@ def test_malformed_voice_entries_are_rejected(monkeypatch, payload):
     monkeypatch.setattr(elevenlabs_tts.httpx, "get", Mock(return_value=response))
     with pytest.raises(RuntimeError, match="ElevenLabs request failed"):
         ElevenLabsTTSBackend(api_key=_KEY).available_voices()
+
+
+def test_key_file_is_used_when_environment_is_unset(monkeypatch, tmp_path):
+    monkeypatch.delenv("ELEVENLABS_API_KEY", raising=False)
+    key_file = tmp_path / "elevenlabs.env"
+    key_file.write_text(f'# comment\nexport ELEVENLABS_API_KEY="{_KEY}"\n')
+    monkeypatch.setattr(elevenlabs_tts, "_KEY_FILE", key_file)
+
+    assert ElevenLabsTTSBackend().health()
+    assert ElevenLabsTTSBackend()._api_key == _KEY
+
+
+def test_environment_wins_over_key_file(monkeypatch, tmp_path):
+    key_file = tmp_path / "elevenlabs.env"
+    key_file.write_text("ELEVENLABS_API_KEY=sk_from_file\n")
+    monkeypatch.setattr(elevenlabs_tts, "_KEY_FILE", key_file)
+    monkeypatch.setenv("ELEVENLABS_API_KEY", _KEY)
+
+    assert ElevenLabsTTSBackend()._api_key == _KEY
+
+
+def test_missing_key_file_leaves_backend_unconfigured(monkeypatch, tmp_path):
+    monkeypatch.delenv("ELEVENLABS_API_KEY", raising=False)
+    monkeypatch.setattr(elevenlabs_tts, "_KEY_FILE", tmp_path / "absent.env")
+
+    assert not ElevenLabsTTSBackend().health()

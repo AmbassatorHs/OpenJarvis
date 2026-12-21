@@ -245,7 +245,7 @@ def test_wake_word_listening_waits_for_speech_without_a_time_limit(monkeypatch):
 
 
 class _RecordingTts:
-    backend_id = "kokoro"
+    backend_id = "elevenlabs"
 
     def __init__(self, on_synthesize=None) -> None:
         self.texts: list[str] = []
@@ -279,7 +279,9 @@ def _tts_session(monkeypatch, tts, *, monitor=None) -> tuple[VoiceSession, list]
     session = VoiceSession(config=SimpleNamespace(speech=SimpleNamespace()))
     monkeypatch.setattr(session, "get_tts_backend", lambda: tts)
     monkeypatch.setattr(
-        session, "get_voice_preferences", lambda: ("kokoro", "bm_george", 1.0)
+        session,
+        "get_voice_preferences",
+        lambda: ("elevenlabs", "my-elevenlabs-voice", 1.0),
     )
     monkeypatch.setattr(session, "barge_in_settings", lambda: (True, 1500))
     monkeypatch.setattr(session, "get_stt_backend", lambda: object())

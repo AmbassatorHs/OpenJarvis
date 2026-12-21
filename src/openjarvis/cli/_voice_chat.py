@@ -26,10 +26,6 @@ VOICE_EXIT = object()
 _SENTENCE_BREAK = re.compile(r"(?<=[.!?…])\s+")
 _MIN_SPEECH_CHUNK_CHARS = 20
 
-# Only local backends are warmed up with a real synthesis: for API backends
-# it would be a billed request the user never asked for.
-_LOCAL_TTS_BACKENDS = frozenset({"kokoro"})
-
 # Backend selection is shared with the API server and lives in
 # openjarvis.speech._tts_discovery. Importing that at module level would pull
 # the whole speech stack -- numpy included -- into every `jarvis` invocation,
@@ -96,10 +92,10 @@ class VoiceSession:
             self._synthesis_lock.release()
 
     def warm_up(self) -> None:
-        """Load the STT and TTS models in a background thread.
+        """Load the STT model and resolve the TTS backend in a background thread.
 
-        Both load lazily on first use, which on CPU adds tens of seconds to
-        the first voice turn. Failures are only logged here; the real call
+        The STT model loads lazily on first use, which on CPU adds tens of
+        seconds to the first voice turn. Failures are only logged here; the real call
         reports them to the user.
         """
         threading.Thread(target=self._warm_up, name="voice-warmup", daemon=True).start()
@@ -114,11 +110,9 @@ class VoiceSession:
                 logger.debug("STT warm-up failed", exc_info=True)
         with self._tts_lock:
             try:
-                backend = self.get_tts_backend()
-                if getattr(backend, "backend_id", "") in _LOCAL_TTS_BACKENDS:
-                    # A short synthesis also loads the language pipeline and
-                    # voice tensor, not just the shared model.
-                    self._synthesize(backend, "Ok.", self.synth_kwargs_for(backend))
+                # Only resolve the backend: every TTS backend is a cloud API,
+                # and a test synthesis would be a billed request.
+                self.get_tts_backend()
             except Exception:
                 logger.debug("TTS warm-up failed", exc_info=True)
 
@@ -644,8 +638,8 @@ def speak_stream(
             )
 
         console.print(
-            "[dim yellow]No TTS backend available — install kokoro: "
-            "pip install kokoro[/dim yellow]"
+            "[dim yellow]No TTS backend available — set ELEVENLABS_API_KEY or "
+            "put it in ~/.config/openjarvis/elevenlabs.env[/dim yellow]"
         )
         return None
     finally:

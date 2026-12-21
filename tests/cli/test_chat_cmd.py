@@ -934,7 +934,7 @@ class TestChatMcpTools:
 
 
 class _VoiceTts:
-    backend_id = "kokoro"
+    backend_id = "elevenlabs"
 
     def __init__(self) -> None:
         self.texts: list[str] = []

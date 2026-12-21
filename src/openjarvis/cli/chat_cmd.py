@@ -435,7 +435,7 @@ def chat(
       /history      — show conversation history
 
     Pass --voice to use microphone input (silence-detection) and hear responses
-    read back via text-to-speech (kokoro local or OpenAI TTS). Pass
+    read back via text-to-speech (ElevenLabs, OpenAI TTS or Cartesia). Pass
     --hands-free to talk without the keyboard: start with the wake word
     ("Jarvis, ...") and say "Jarvis, goodbye" to end the session.
 
