@@ -22,6 +22,7 @@ from openjarvis.cli._voice_chat import (
     confirm_by_voice,
     interruption_command,
     listen_hands_free,
+    read_reply,
     read_voice_input,
     speak,
     speak_stream,
@@ -587,7 +588,7 @@ def chat(
                         kwargs["tools"] = tool_instances
                     kwargs["max_turns"] = config.agent.max_turns
 
-                    def _confirm(prompt: str) -> bool:
+                    def _confirm(prompt: str) -> Any:
                         # Resolved at call time: the voice session is created
                         # after the agent. Voice approval is deny-by-default.
                         if voice_mode and voice_session is not None:
@@ -616,7 +617,9 @@ def chat(
                             end="",
                         )
                         ans = input().strip().lower()
-                        return ans in ("y", "yes")
+                        if ans in ("", "y", "yes", "n", "no"):
+                            return ans in ("y", "yes")
+                        return read_reply(ans)
 
                     kwargs["interactive"] = True
                     from openjarvis.tools.user_approval import UserConfirmation
@@ -627,7 +630,9 @@ def chat(
                             f"{_safe_rich_label(prompt)}[/dim]"
                         )
 
-                    approvals = UserConfirmation(_confirm, on_preapproved=_preapproved)
+                    approvals = UserConfirmation(
+                        _confirm, on_preapproved=_preapproved, accepts_changes=True
+                    )
                     kwargs["confirm_callback"] = approvals
 
                 from openjarvis.security.runtime import agent_security_kwargs

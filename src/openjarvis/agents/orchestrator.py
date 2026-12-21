@@ -13,6 +13,7 @@ Supports two modes:
 from __future__ import annotations
 
 import concurrent.futures
+import contextvars
 import json
 import logging
 import re
@@ -23,7 +24,14 @@ from openjarvis.core.events import EventBus
 from openjarvis.core.registry import AgentRegistry
 from openjarvis.core.types import Message, Role, ToolCall, ToolResult
 from openjarvis.engine._stubs import InferenceEngine
+from openjarvis.engine.streaming import muted_reply
 from openjarvis.tools._stubs import BaseTool
+from openjarvis.tools.message_request import (
+    MESSAGE_TOOL,
+    asks_to_message,
+    one_message_each,
+    user_request,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -141,9 +149,11 @@ class OrchestratorAgent(ToolUsingAgent):
         context: Optional[AgentContext] = None,
         **kwargs: Any,
     ) -> AgentResult:
-        if self._mode == "structured":
-            return self._run_structured(input, context, **kwargs)
-        return self._run_function_calling(input, context, **kwargs)
+        # Tools such as message_person work from the user's own words.
+        with user_request(input):
+            if self._mode == "structured":
+                return self._run_structured(input, context, **kwargs)
+            return self._run_function_calling(input, context, **kwargs)
 
     # ------------------------------------------------------------------
     # Governance hook
@@ -180,6 +190,33 @@ class OrchestratorAgent(ToolUsingAgent):
             return ""
         text = self._strip_think_tags(result.get("content", "") or "")
         return _TOOL_CALL_MARKUP.sub("", text).strip()
+
+    def _message_step(self, messages: list[Message], tools: list) -> Optional[dict]:
+        """First step of a clear "message Chris": that tool, nothing else.
+
+        Given the choice, small models ask what to write or wander off into
+        contact lookups. The step is silent, because words without a tool call
+        are a false start; after two of those (or a malformed call, which
+        llama.cpp answers with an error) None hands over to the normal step.
+        """
+        for _ in range(2):
+            try:
+                with muted_reply():
+                    # One call at a time: models otherwise repeat the same one,
+                    # sometimes until they run out of tokens.
+                    result = self._generate(
+                        messages,
+                        tools=tools,
+                        tool_choice="required",
+                        parallel_tool_calls=False,
+                    )
+            except Exception as exc:  # noqa: BLE001 - the normal step reports it
+                logger.info("Message step failed: %s", exc)
+                continue
+            if result.get("tool_calls"):
+                calls = one_message_each(result["tool_calls"])
+                return {**result, "tool_calls": calls}
+        return None
 
     def _check_tool_allowed(self, tc: ToolCall) -> Optional[ToolResult]:
         """Call before_tool_call hook if set.
@@ -473,6 +510,11 @@ class OrchestratorAgent(ToolUsingAgent):
         turns = 0
         total_prompt_tokens = 0
         total_completion_tokens = 0
+        message_tool = (
+            [t for t in openai_tools if t["function"]["name"] == MESSAGE_TOOL]
+            if asks_to_message(input)
+            else []
+        )
 
         for _turn in range(self._max_turns):
             turns += 1
@@ -485,7 +527,11 @@ class OrchestratorAgent(ToolUsingAgent):
             if openai_tools:
                 gen_kwargs["tools"] = openai_tools
 
-            result = self._generate_with_room(messages, **gen_kwargs)
+            result = None
+            if turns == 1 and message_tool:
+                result = self._message_step(messages, message_tool)
+            if result is None:
+                result = self._generate_with_room(messages, **gen_kwargs)
 
             # Accumulate token usage
             usage = result.get("usage", {})
@@ -563,7 +609,11 @@ class OrchestratorAgent(ToolUsingAgent):
                         max_workers=len(approved_calls),
                     ) as pool:
                         futures = {
-                            pool.submit(_exec_tool, tc): tc for tc in approved_calls
+                            # Worker threads need this turn's context too.
+                            pool.submit(
+                                contextvars.copy_context().run, _exec_tool, tc
+                            ): tc
+                            for tc in approved_calls
                         }
                         for future in concurrent.futures.as_completed(futures):
                             tc_orig = futures[future]

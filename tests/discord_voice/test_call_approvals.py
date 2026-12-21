@@ -244,3 +244,44 @@ def test_confirm_after_a_barge_in_is_asked_at_once(speaking_bridge, monkeypatch)
     assert speaker.played[0] == "I'll delete the report now."
     assert any(_is_question(text) for text in speaker.played)
     assert "Deleted it." not in speaker.played  # the reply stays cut
+
+
+def _ask(bridge_parts, *answers):
+    """Run ``_confirm`` on a worker thread; each question gets the next answer."""
+    b, call, speaker = bridge_parts
+    pending, asked = list(answers), []
+
+    def on_play(text):
+        # A question is spoken in pieces; answer after its last one.
+        if text.endswith(("no to cancel.", "Yes or no?")):
+            asked.append(text)
+            call.confirm_answers.put(pending.pop(0))
+
+    speaker.on_play = on_play
+    confirm = UserConfirmation(lambda prompt: b._confirm(call, prompt))
+
+    async def run():
+        b._loop = asyncio.get_running_loop()
+        return await asyncio.wait_for(
+            asyncio.to_thread(confirm.ask_user, "Delete report.txt?"), 10
+        )
+
+    return asyncio.run(run()), asked
+
+
+@pytest.mark.parametrize("unheard", ["", "Jarvis", "Thank you."])
+def test_an_unheard_yes_is_asked_again(speaking_bridge, unheard):
+    """2026-12-21: '' and 'Jarvis' both counted as no and lost the message."""
+    approved, asked = _ask(speaking_bridge, unheard, "Yes, yes.")
+    assert approved is True
+    assert len(asked) == 2
+
+
+def test_two_unheard_answers_are_a_no(speaking_bridge):
+    approved, asked = _ask(speaking_bridge, "", "Jarvis")
+    assert approved is False and len(asked) == 2
+
+
+def test_a_spoken_no_is_final(speaking_bridge):
+    approved, asked = _ask(speaking_bridge, "Jarvis, no.")
+    assert approved is False and len(asked) == 1

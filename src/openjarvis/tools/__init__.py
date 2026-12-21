@@ -52,6 +52,7 @@ _BUILTIN_TOOL_MODULES = (
     "obsidian_tools",
     "delete_tool",
     "sms_tools",
+    "message_person",
     "knowledge_search",
     "browser",
     "browser_axtree",

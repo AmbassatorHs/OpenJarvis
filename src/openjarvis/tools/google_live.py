@@ -17,7 +17,7 @@ import dataclasses
 import logging
 import re
 from datetime import date, datetime, timedelta
-from typing import Any, Callable, Dict, List
+from typing import Any, Callable, Dict, List, Tuple
 
 from openjarvis.core.registry import ToolRegistry
 from openjarvis.core.types import ToolResult
@@ -907,7 +907,8 @@ class GmailSendTool(BaseTool):
         return ToolSpec(
             name="gmail_send_email",
             description=(
-                "Send an email from the user's Gmail account. `to` must be real "
+                "Send an email from the user's Gmail account, only when the user "
+                "asked for an email or a reply to one. `to` must be real "
                 "email addresses, never a name: if the user names a person, look "
                 "the address up with contacts_find_email first. Write the full "
                 "final text in `body`. To reply inside an existing conversation "
@@ -1008,50 +1009,60 @@ class GmailSendTool(BaseTool):
         )
 
 
-def _find_contacts(
-    tool_id: str, name: str, values: Callable[[Dict[str, Any]], List[str]], what: str
-) -> ToolResult:
-    """Search Google Contacts by (part of) a name; one line per match that has
-    at least one of ``values(person)``, e.g. "Maria P: +30 69…"."""
+class ContactsNotConnected(Exception):
+    """Google Contacts has no sign-in on this computer."""
+
+
+def list_contacts() -> List[Tuple[str, Dict[str, Any]]]:
+    """Every named Google contact as ``(display name, person)``."""
     from openjarvis.connectors.gcontacts import (
         GContactsConnector,
         _gcontacts_api_list,
     )
     from openjarvis.connectors.google_auth import call_with_refresh
 
+    connector = GContactsConnector()
+    if not connector.is_connected():
+        raise ContactsNotConnected(
+            "Google Contacts is not connected. Run: jarvis connect gcontacts"
+        )
+    people: List[Tuple[str, Dict[str, Any]]] = []
+    page_token = None
+    for _ in range(_MAX_CONTACT_PAGES):
+        page = call_with_refresh(
+            _gcontacts_api_list, connector._credentials_path, page_token=page_token
+        )
+        for person in page.get("connections", []):
+            names = person.get("names", [])
+            display = names[0].get("displayName", "") if names else ""
+            if display:
+                people.append((display, person))
+        page_token = page.get("nextPageToken")
+        if not page_token:
+            break
+    return people
+
+
+def _find_contacts(
+    tool_id: str, name: str, values: Callable[[Dict[str, Any]], List[str]], what: str
+) -> ToolResult:
+    """Search Google Contacts by (part of) a name; one line per match that has
+    at least one of ``values(person)``, e.g. "Maria P: +30 69…"."""
     name = str(name or "").strip()
     if not name:
         return ToolResult(
             tool_name=tool_id, content="A name is required.", success=False
         )
-    connector = GContactsConnector()
-    if not connector.is_connected():
-        return ToolResult(
-            tool_name=tool_id,
-            content="Google Contacts is not connected. Run: jarvis connect gcontacts",
-            success=False,
-        )
     wanted = name.casefold().split()
-    matches: List[str] = []
-    page_token = None
     try:
-        for _ in range(_MAX_CONTACT_PAGES):
-            page = call_with_refresh(
-                _gcontacts_api_list,
-                connector._credentials_path,
-                page_token=page_token,
-            )
-            for person in page.get("connections", []):
-                names = person.get("names", [])
-                display = names[0].get("displayName", "") if names else ""
-                found = values(person)
-                if not display or not found:
-                    continue
-                if all(word in display.casefold() for word in wanted):
-                    matches.append(f"{display}: {', '.join(found)}")
-            page_token = page.get("nextPageToken")
-            if not page_token:
-                break
+        matches = [
+            f"{display}: {', '.join(found)}"
+            for display, person in list_contacts()
+            if (found := values(person))
+            and all(word in display.casefold() for word in wanted)
+        ]
+    except ContactsNotConnected as exc:
+        return ToolResult(tool_name=tool_id, content=str(exc), success=False)
     except Exception as exc:  # noqa: BLE001
         return _google_error(tool_id, exc)
     if not matches:

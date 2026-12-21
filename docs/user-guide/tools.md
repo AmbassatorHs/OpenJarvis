@@ -455,6 +455,29 @@ For calendar rows, `reference_period` is the period the figure describes, and
 only a date (`time_announced=false`) or the time is assumed, `release_time_utc`
 is null; `announcement_date` preserves the publisher's local release date.
 
+### MessagePerson
+
+`message_person` handles "send a message to Chris" in one go: it finds the person
+in Google Contacts, writes the message with a short model call of its own, reads it
+to you once and sends it after your yes. You can also answer with a change ("make
+it shorter").
+
+- Always an SMS (through TextBee, see `sms_send`), unless you say email. Someone
+  with only an email address is reported, never switched.
+- Without a topic it sends a friendly hello. "Introduce yourself" is written as
+  Jarvis, everything else as you. Your calendar is read only when you ask to give a
+  reason or a time.
+- Several matching contacts: it asks which one.
+- A request that is clearly "message someone" starts with this tool, so the model
+  can't ask what to write first.
+
+Enable it instead of `sms_send` in `[tools] enabled`, and tell it your name:
+
+```toml
+[messages]
+user_name = "Anna"   # used when Jarvis introduces himself and to sign emails
+```
+
 ### CodeInterpreter
 
 **Registry key:** `code_interpreter` | **Category:** `code`

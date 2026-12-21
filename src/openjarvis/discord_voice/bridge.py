@@ -25,7 +25,7 @@ from typing import Any, Callable, List, Optional
 from openjarvis.cli._voice_chat import (
     VoiceSession,
     _split_for_speech,
-    is_affirmative,
+    read_reply,
 )
 from openjarvis.discord_voice import DiscordVoiceError, dave
 from openjarvis.discord_voice.audio import discord_to_stt, tts_to_discord
@@ -54,6 +54,7 @@ from openjarvis.engine.streaming import (
 )
 from openjarvis.snapshot.pin import ConversationPin, conversation_turn
 from openjarvis.snapshot.service import get_snapshot_service, start_snapshot_service
+from openjarvis.tools.user_approval import UserReply
 
 logger = logging.getLogger(__name__)
 
@@ -768,7 +769,9 @@ class DiscordVoiceBridge:
         from openjarvis.tools.user_approval import UserConfirmation
 
         kwargs: dict[str, Any] = {"bus": system.bus}
-        approvals = UserConfirmation(lambda prompt: self._confirm(call, prompt))
+        approvals = UserConfirmation(
+            lambda prompt: self._confirm(call, prompt), accepts_changes=True
+        )
         if call is not None:  # None: the start-up warm-up agent
             call.approvals = approvals
         if getattr(agent_cls, "accepts_tools", False):
@@ -867,8 +870,11 @@ class DiscordVoiceBridge:
             logger.debug("Activity journal write failed", exc_info=True)
         return content
 
-    def _confirm(self, call: _Call, prompt: str) -> bool:
-        """Ask out loud and wait for the next utterance; deny unless "yes".
+    def _confirm(self, call: _Call, prompt: str) -> bool | UserReply:
+        """Ask out loud and wait for the next utterance; only "yes" is True.
+
+        No answer in time is a no. Words that are neither yes nor no come back
+        as a (falsy) ``UserReply``, so the caller can ask again or reword.
 
         Runs on the agent's thread. The answer streamed so far is spoken
         first; only then is the question asked and an answer collected. A
@@ -889,19 +895,19 @@ class DiscordVoiceBridge:
             call.confirm_answers.get_nowait()
         call.confirm_asked_at = time.monotonic()
         call.awaiting_confirmation = True
-        answer = ""
+        heard: Optional[str] = None
         try:
             asyncio.run_coroutine_threadsafe(
                 self._say(call, confirmation_speech(prompt)), self._loop
             ).result(timeout=180)
-            answer = call.confirm_answers.get(timeout=_CONFIRM_ANSWER_SECONDS)
+            heard = call.confirm_answers.get(timeout=_CONFIRM_ANSWER_SECONDS)
         except Exception:  # noqa: BLE001 - timeout or hang-up means "no"
-            answer = ""
+            heard = None
         finally:
             call.awaiting_confirmation = False
-        approved = is_affirmative(answer)
-        logger.info("Confirmation %r -> %s", answer, approved)
-        return approved
+        answer = False if heard is None else read_reply(heard, self.dv.wake_word)
+        logger.info("Confirmation %r -> %s", heard, answer)
+        return answer
 
     # -- calendar & messages -------------------------------------------------
 

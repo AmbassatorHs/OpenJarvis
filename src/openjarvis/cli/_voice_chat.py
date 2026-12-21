@@ -8,9 +8,12 @@ import re
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from rich.markup import escape
+
+if TYPE_CHECKING:
+    from openjarvis.tools.user_approval import UserReply
 
 logger = logging.getLogger(__name__)
 
@@ -327,11 +330,46 @@ def is_affirmative(reply: str) -> bool:
     return words[0] in _AFFIRMATIVE or (len(words) > 1 and words[1] in _AFFIRMATIVE)
 
 
+# Words that say nothing about *what* to change, including what Whisper makes
+# of noise ("Thank you.", "Bye.").
+_FILLER = frozenset(
+    "please thank thanks you ok okay bye well oh um uh hmm do it that this send "
+    "go ahead now and to him her them all right sure never mind".split()
+)
+# After a yes, these words mean "yes, with a change".
+_CHANGE_MARKERS = frozenset(
+    "but and except instead change make add say write tell remove".split()
+)
+
+
+def read_reply(heard: str, wake_word: str = "Jarvis") -> bool | UserReply:
+    """A spoken answer to an approval question: yes, no, or something else.
+
+    ``UserReply("")`` means nothing usable was said (silence, noise, only the
+    wake word); with text, it is what the user said instead of a plain answer.
+    """
+    from openjarvis.tools.user_approval import UserReply
+
+    after_wake = match_wake_word(heard, wake_word)
+    text = (heard if after_wake is None else after_wake).strip()
+    words = _words(text)
+    rest = [w for w in words if w not in _AFFIRMATIVE | _NEGATIVE | _FILLER]
+    if is_affirmative(text):
+        if rest and _CHANGE_MARKERS.intersection(words):
+            return UserReply(text)
+        return True
+    refused = any(w in _NEGATIVE for w in words)
+    if not rest:
+        return False if refused else UserReply("")
+    return UserReply(text, refused=refused)
+
+
 # Quiet time that ends a spoken command. The recorder default (1.5 s) added
 # about half a second to every voice turn; Discord calls use 0.8 s. A pause
 # right after the wake word is fine: "Jarvis" alone gets "Yes?" and a
 # follow-up listen.
 _UTTERANCE_SILENCE_SECONDS = 0.9
+
 
 def _transcribe_utterance(
     console: Any,
@@ -453,18 +491,27 @@ def spoken_confirmation(prompt: str) -> str:
     """The approval question as it is read out.
 
     A tool's arguments become "…": the full prompt is on screen. Questions
-    written for the user (delete, SMS) are read in full.
+    written for the user (delete, SMS) are read in full, and those that already
+    say how to answer are not wrapped in more words.
     """
+    from openjarvis.tools.user_approval import ASK_AGAIN, CHANGE_HINT
+
     spoken = _TOOL_ARGS_PROMPT.sub(
         lambda m: f"Allow {m.group(1).replace('_', ' ')} …?", prompt, count=1
     )
     # Quotes and brackets read badly; apostrophes inside words ("I'll") stay.
     spoken = re.sub(r"[{}\[\]\"_]|(?<!\w)'|'(?!\w)", " ", spoken)
+    if prompt.endswith((ASK_AGAIN, CHANGE_HINT)):
+        return spoken
     return f"Confirmation needed. {spoken} Say yes to proceed, or no to cancel."
 
 
-def confirm_by_voice(prompt: str, console: Any, session: VoiceSession) -> bool:
-    """Ask for approval out loud; anything but a clear "yes" denies.
+def confirm_by_voice(
+    prompt: str, console: Any, session: VoiceSession
+) -> bool | UserReply:
+    """Ask for approval out loud; only a clear "yes" is True.
+
+    Silence is a no. Other words come back as a (falsy) ``UserReply``.
 
     The full prompt is printed; the spoken question leaves out the tool's
     arguments (see :func:`spoken_confirmation`).
@@ -473,13 +520,13 @@ def confirm_by_voice(prompt: str, console: Any, session: VoiceSession) -> bool:
     speak(spoken_confirmation(prompt), console, session)
     console.print("[dim cyan]Listening for yes / no…[/dim cyan]")
     reply = _transcribe_utterance(console, session)
-    approved = isinstance(reply, str) and is_affirmative(reply)
+    answer = read_reply(reply) if isinstance(reply, str) else False
     heard = reply if isinstance(reply, str) else "(nothing)"
-    console.print(
-        f"[dim]Heard: {_terminal_safe_text(heard)} → "
-        f"{'approved' if approved else 'denied'}[/dim]"
-    )
-    return approved
+    outcome = "approved" if answer is True else "denied"
+    if not isinstance(answer, bool):
+        outcome = "not a yes or no"
+    console.print(f"[dim]Heard: {_terminal_safe_text(heard)} → {outcome}[/dim]")
+    return answer
 
 
 def speak(
@@ -962,6 +1009,7 @@ __all__ = [
     "is_stop_phrase",
     "listen_hands_free",
     "match_wake_word",
+    "read_reply",
     "read_voice_input",
     "record_voice",
     "speak",

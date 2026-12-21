@@ -274,6 +274,7 @@ DEFAULT_TOOL_CAPABILITIES: Dict[str, List[str]] = {
     "contacts_find_phone": [Capability.NETWORK_FETCH],
     # Sends an SMS from the user's phone via TextBee; only after their own yes.
     "sms_send": [Capability.CHANNEL_SEND, Capability.NETWORK_FETCH],
+    "message_person": [Capability.CHANNEL_SEND, Capability.NETWORK_FETCH],
     "channel_status": [Capability.SYSTEM_ADMIN],
     "check_permission": [Capability.MEMORY_READ],
     "code_interpreter": [Capability.CODE_EXECUTE],

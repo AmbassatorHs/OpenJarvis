@@ -19,12 +19,13 @@ from openjarvis.cli._voice_chat import (
     is_stop_phrase,
     listen_hands_free,
     match_wake_word,
+    read_reply,
     speak,
     speak_stream,
     spoken_confirmation,
 )
 from openjarvis.speech.tts import TTSResult
-from openjarvis.tools.user_approval import COVERS_REST
+from openjarvis.tools.user_approval import CHANGE_HINT, COVERS_REST, UserReply
 
 
 class _Console:
@@ -99,6 +100,43 @@ def test_is_affirmative(reply, approved):
     assert is_affirmative(reply) is approved
 
 
+@pytest.mark.parametrize(
+    "heard",
+    ["Yes.", "Jarvis, yes", "Yes, yes.", "yes send it", "Yes please, thank you"],
+)
+def test_read_reply_yes(heard):
+    assert read_reply(heard, "Jarvis") is True
+
+
+@pytest.mark.parametrize(
+    "heard",
+    ["No.", "Jarvis no", "no thank you", "Yes, no wait", "don't send it", "cancel"],
+)
+def test_read_reply_no(heard):
+    assert read_reply(heard, "Jarvis") is False
+
+
+@pytest.mark.parametrize("heard", ["", "Jarvis", "Thank you.", "Okay.", "Bye."])
+def test_read_reply_unclear(heard):
+    reply = read_reply(heard, "Jarvis")
+    assert isinstance(reply, UserReply) and reply.text == ""
+
+
+@pytest.mark.parametrize(
+    ("heard", "text", "refused"),
+    [
+        ("Jarvis, make it shorter", "make it shorter", False),
+        ("Yes, but make it shorter", "Yes, but make it shorter", False),
+        ("yes and say hi from Anna", "yes and say hi from Anna", False),
+        ("No, say nine o'clock", "No, say nine o'clock", True),
+    ],
+)
+def test_read_reply_change(heard, text, refused):
+    reply = read_reply(heard, "Jarvis")
+    assert isinstance(reply, UserReply) and not reply
+    assert (reply.text, reply.refused) == (text, refused)
+
+
 def test_stop_phrase():
     assert is_stop_phrase("Goodbye.")
     assert is_stop_phrase("stop listening")
@@ -145,8 +183,17 @@ def test_goodbye_exits(monkeypatch):
 def test_confirm_by_voice(monkeypatch, texts, recordings, approved):
     session, _, spoken = _session(monkeypatch, texts, recordings=recordings)
     prompt = "Allow execution of tool 'shell_exec' with args {'command': 'ls'}?"
-    assert confirm_by_voice(prompt, _Console(), session) is approved
+    assert bool(confirm_by_voice(prompt, _Console(), session)) is approved
     assert spoken[0].startswith("Confirmation needed")
+
+
+def test_confirm_by_voice_passes_on_a_change(monkeypatch):
+    session, _, spoken = _session(monkeypatch, ["Make it shorter."])
+    reply = confirm_by_voice(f'Text to Anna: "Hi". {CHANGE_HINT}', _Console(), session)
+    assert isinstance(reply, UserReply) and reply.text == "Make it shorter."
+    # The question already says what can be answered.
+    assert spoken[0].endswith(CHANGE_HINT)
+    assert "Confirmation needed" not in spoken[0]
 
 
 def test_confirm_by_voice_shows_the_command_but_does_not_read_it_out(monkeypatch):

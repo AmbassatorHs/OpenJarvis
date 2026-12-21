@@ -1789,6 +1789,15 @@ class SmsConfig:
 
 
 @dataclass(slots=True)
+class MessagesConfig:
+    """How ``message_person`` writes messages for the user."""
+
+    # Your name, for when Jarvis introduces himself ("Anna's assistant") or an
+    # email needs a signature. Empty: he does without.
+    user_name: str = ""
+
+
+@dataclass(slots=True)
 class SystemPromptConfig:
     """Limits and strategy for system-prompt assembly."""
 
@@ -1919,6 +1928,7 @@ class JarvisConfig:
     system_prompt: SystemPromptConfig = field(default_factory=SystemPromptConfig)
     snapshot: SnapshotConfig = field(default_factory=SnapshotConfig)
     sms: SmsConfig = field(default_factory=SmsConfig)
+    messages: MessagesConfig = field(default_factory=MessagesConfig)
     compression: CompressionConfig = field(default_factory=CompressionConfig)
     skills: SkillsConfig = field(default_factory=SkillsConfig)
     digest: DigestConfig = field(default_factory=DigestConfig)
@@ -2256,6 +2266,7 @@ def load_config(path: Optional[Path] = None) -> JarvisConfig:
             "system_prompt",
             "snapshot",
             "sms",
+            "messages",
             "compression",
             "skills",
             "connectors",

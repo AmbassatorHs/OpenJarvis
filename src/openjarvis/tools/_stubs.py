@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import atexit
 import concurrent.futures
+import contextvars
+import functools
 import json
 import logging
 import queue
@@ -21,13 +23,15 @@ from typing import Any, Callable, Dict, List, Optional
 from openjarvis.core.events import EventBus, EventType
 from openjarvis.core.types import ToolCall, ToolResult
 from openjarvis.engine.streaming import muted_reply
-from openjarvis.tools.user_approval import ApprovalRequest, UserConfirmation
+from openjarvis.tools.user_approval import ApprovalRequest, UserConfirmation, UserReply
 
 logger = logging.getLogger(__name__)
 
 _MAX_TOOL_WORKERS = 8
 _MAX_PENDING_TOOL_CALLS = 8
 _STOP_WORKER = object()
+# How often the user may change a text before an approval is given up.
+_MAX_REVISIONS = 3
 
 
 class _BoundedToolRunner:
@@ -285,36 +289,43 @@ class ToolExecutor:
                 "be asked here. Nothing was done. Do not try another tool; tell "
                 "the user to ask for this in chat or on a call."
             )
-        try:
-            future = _TOOL_RUNNER.submit(tool.prepare_approval, **params)
-            if future is None:
-                return refuse("Tool capacity is exhausted. Try again later.")
-            request = future.result(
-                timeout=tool.spec.timeout_seconds or self._default_timeout
-            )
-        except concurrent.futures.TimeoutError:
-            future.cancel()
-            return refuse(f"Tool '{name}' took too long to look this up.")
-        except Exception as exc:
-            return refuse(f"Nothing was done: {exc}")
-        try:
-            approved = (
-                callback.ask_user(
+        # Run in this context, so the tool can see the user's own words.
+        context = contextvars.copy_context()
+        build = functools.partial(context.run, tool.prepare_approval)
+        for _ in range(_MAX_REVISIONS + 1):
+            try:
+                future = _TOOL_RUNNER.submit(build, **params)
+                if future is None:
+                    return refuse("Tool capacity is exhausted. Try again later.")
+                request = future.result(
+                    timeout=tool.spec.timeout_seconds or self._default_timeout
+                )
+            except concurrent.futures.TimeoutError:
+                future.cancel()
+                return refuse(f"Tool '{name}' took too long to look this up.")
+            except Exception as exc:
+                return refuse(f"Nothing was done: {exc}")
+            revise = getattr(request, "revise", None)
+            try:
+                answer = callback.ask_user(
                     request.question,
                     always_ask=getattr(request, "always_ask", False) is True,
+                    revisable=revise is not None,
                 )
-                is True
-            )
-        except Exception:
-            logger.exception("Asking for approval of %s failed", name)
-            approved = False
-        if not approved:
-            return refuse(
-                f"The user did not approve '{name}', so nothing was done. Do not "
-                "try to achieve the same result with another tool; tell the user "
-                "it was not done."
-            )
-        return request.run
+            except Exception:
+                logger.exception("Asking for approval of %s failed", name)
+                break
+            if answer is True:
+                return request.run
+            if revise is None or not isinstance(answer, UserReply):
+                break
+            build = functools.partial(context.run, revise, answer.text)
+            params = {}
+        return refuse(
+            f"The user did not approve '{name}', so nothing was done. Do not "
+            "try to achieve the same result with another tool; tell the user "
+            "it was not done."
+        )
 
     def execute(self, tool_call: ToolCall) -> ToolResult:
         """Parse arguments, dispatch to tool, measure latency, emit events.
