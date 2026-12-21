@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import sys
 import tempfile
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -130,6 +131,22 @@ def _isolated_openjarvis_home(monkeypatch: pytest.MonkeyPatch) -> None:
     load_config.cache_clear()
     yield
     load_config.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def _no_leaked_snapshot_service():
+    """Stop the calendar/inbox snapshot service a test started.
+
+    It is one per process and never stops by itself. A leftover one is woken by
+    every calendar or email change, and then called the fakes of later tests
+    at random moments.
+    """
+    yield
+    module = sys.modules.get("openjarvis.snapshot.service")
+    service = getattr(module, "_service", None)
+    if isinstance(service, getattr(module, "SnapshotService", ())):
+        service.stop()
+        module._service = None
 
 
 @pytest.fixture(autouse=True)
