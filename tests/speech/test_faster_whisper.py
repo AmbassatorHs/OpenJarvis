@@ -384,10 +384,11 @@ def test_doubtful_short_window_output_is_rejected():
 
 
 def test_short_window_size_rules():
-    """Speech up to 25 s gets a window cut to it, never under 10 s."""
+    """Speech up to 25 s gets a window cut to it, never under 10 s (15 s for
+    a few words, which are misheard in less)."""
     from openjarvis.speech.faster_whisper import _short_window_frames
 
-    assert _short_window_frames(70) == 1000  # "Yes.": used to cost a 30 s window
+    assert _short_window_frames(70) == 1500  # "Yes.": used to cost a 30 s window
     assert _short_window_frames(300) == 1000  # 3 s -> 10 s minimum window
     assert _short_window_frames(900) == 1100  # 9 s + 2 s margin
     assert _short_window_frames(2600) is None  # 26 s: normal path
@@ -440,14 +441,14 @@ def _decode_windows(speech_frames, by_window):
 
 
 def test_sure_short_clip_needs_only_the_cut_window():
-    best, used = _decode_windows(90, {1000: ("Jarvis", -0.08)})
-    assert (best.text, used) == ("Jarvis", [1000])
+    best, used = _decode_windows(90, {1500: ("Jarvis", -0.08)})
+    assert (best.text, used) == ("Jarvis", [1500])
 
 
 def test_unsure_one_word_clip_is_heard_again_in_the_full_window():
     """A cut window turns some lone words into others, at low confidence."""
-    best, used = _decode_windows(90, {1000: ("Iege", -0.63), 3000: ("Yes.", -0.52)})
-    assert (best.text, used) == ("Yes.", [1000, 3000])
+    best, used = _decode_windows(90, {1500: ("Iege", -0.63), 3000: ("Yes.", -0.52)})
+    assert (best.text, used) == ("Yes.", [1500, 3000])
 
 
 def test_longer_speech_keeps_the_usual_confidence_bar():

@@ -7,12 +7,21 @@ frames.
 
 from __future__ import annotations
 
+import logging
 import threading
-from typing import Callable, List, Optional
+from collections import deque
+from typing import Callable, Deque, List, Optional, Tuple
 
-from openjarvis.speech.voice_io import _MAX_RECORD_SECONDS, _frames_to_wav, _rms
+from openjarvis.speech.voice_io import (
+    _MAX_RECORD_SECONDS,
+    _PREROLL_SECONDS,
+    _frames_to_wav,
+    _rms,
+)
 
 from .audio import STT_RATE
+
+logger = logging.getLogger(__name__)
 
 
 class UtteranceSegmenter:
@@ -31,6 +40,10 @@ class UtteranceSegmenter:
         self.min_speech_seconds = min_speech_seconds
         self._on_speech_start = on_speech_start
         self._lock = threading.Lock()
+        # Quiet audio from just before speech, with its arrival time. A word's
+        # soft start (the "J" of "Jarvis") is below the threshold, and without
+        # it Whisper hears "Darvis" or drops the word.
+        self._preroll: Deque[Tuple[float, bytes]] = deque()
         self._reset()
 
     def _reset(self) -> None:
@@ -49,8 +62,11 @@ class UtteranceSegmenter:
             if loud and not self._active:
                 self._active = True
                 self._started = now
-                self._frames = []
+                self._frames = [pcm for _, pcm in self._recent(now)]
+                self._preroll.clear()
             if not self._active:
+                self._preroll.append((now, pcm16k))
+                self._recent(now)
                 return None
             self._frames.append(pcm16k)
             if loud:
@@ -67,6 +83,12 @@ class UtteranceSegmenter:
             self._on_speech_start()
         return result
 
+    def _recent(self, now: float) -> Deque[Tuple[float, bytes]]:
+        """The pre-roll, without what came too long ago to belong to it."""
+        while self._preroll and now - self._preroll[0][0] > _PREROLL_SECONDS:
+            self._preroll.popleft()
+        return self._preroll
+
     def poll(self, now: float) -> Optional[bytes]:
         """Return the utterance once the speaker has been quiet long enough."""
         with self._lock:
@@ -78,5 +100,6 @@ class UtteranceSegmenter:
         frames, speech = self._frames, self._loud_seconds
         self._reset()
         if speech < self.min_speech_seconds:
+            logger.info("Ignored: only %.2fs of sound loud enough for speech", speech)
             return None
         return _frames_to_wav(frames, STT_RATE)

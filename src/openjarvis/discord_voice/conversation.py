@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from difflib import SequenceMatcher
+from typing import Optional
 
 from openjarvis.cli._voice_chat import (
     _HUSH_PHRASES,
@@ -24,6 +26,17 @@ from openjarvis.cli._voice_chat import (
 # within this many seconds is taken as a command even without the wake word.
 FOLLOW_UP_SECONDS = 10.0
 
+# How alike a misheard name must be to count as the wake word. Whisper writes
+# "Darvis" (0.83) and "Darvish" (0.77) for "Jarvis"; "Davis" and "Paris" score
+# 0.73. Only one user is ever listened to on a call, so a rare false match costs
+# little. Names under five letters are too easy to confuse and must be exact.
+_ALIKE = 0.75
+_MIN_ALIKE_LETTERS = 5
+_FIRST_WORDS = re.compile(
+    r"^\W*(?:(?:hey|hi|ok|okay)\W+)?(\w+)\W*((\w*)\W*(.*))$",
+    re.IGNORECASE | re.DOTALL,
+)
+
 IGNORE = "ignore"  # not addressed to Jarvis: resume anything paused
 WAKE = "wake"  # wake word alone: answer "Yes?"
 HUSH = "hush"  # stop talking, do nothing else
@@ -35,6 +48,30 @@ COMMAND = "command"
 class Decision:
     kind: str
     text: str = ""
+
+
+def _after_wake_word(heard: str, wake_word: str) -> Optional[str]:
+    """What follows the wake word, also when it was slightly misheard."""
+    exact = match_wake_word(heard, wake_word)
+    if exact is not None:
+        return exact
+    name = wake_word.strip().lower()
+    start = _FIRST_WORDS.match(heard)
+    if start is None or len(name) < _MIN_ALIKE_LETTERS:
+        return None
+
+    def alike(word: str) -> bool:
+        return (
+            len(word) >= _MIN_ALIKE_LETTERS
+            and SequenceMatcher(None, word.lower(), name).ratio() >= _ALIKE
+        )
+
+    first, after_first, second, after_second = start.groups()
+    if alike(first):
+        return after_first.strip()
+    if second and alike(first + second):  # "Darv is"
+        return after_second.strip()
+    return None
 
 
 class CallConversation:
@@ -54,7 +91,7 @@ class CallConversation:
         heard = heard.strip()
         if not heard:
             return Decision(IGNORE)
-        command = match_wake_word(heard, self.wake_word)
+        command = _after_wake_word(heard, self.wake_word)
         if command is None:
             if now < self._follow_up_until:
                 command = heard
@@ -64,6 +101,23 @@ class CallConversation:
         if command == "":
             self.open_follow_up(now)
             return Decision(WAKE)
+        return self._classify(command)
+
+    def add(self, decision: Decision, heard: str) -> Decision:
+        """Take in what the user said after a pause in the middle of a request."""
+        again = _after_wake_word(heard, self.wake_word)
+        more = heard.strip() if again is None else again
+        if not more:
+            return decision
+        rest = self._classify(more)
+        if rest.kind != COMMAND and (again is not None or decision.kind == WAKE):
+            self._follow_up_until = 0.0
+            return rest  # "Jarvis, email Maria... Jarvis, stop"
+        self._follow_up_until = 0.0
+        return Decision(COMMAND, f"{decision.text} {more}".strip())
+
+    @staticmethod
+    def _classify(command: str) -> Decision:
         if is_stop_phrase(command):
             return Decision(HANG_UP)
         if " ".join(_words(command)) in _HUSH_PHRASES:

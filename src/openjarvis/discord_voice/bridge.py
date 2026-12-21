@@ -42,6 +42,7 @@ from openjarvis.discord_voice.conversation import (
     IGNORE,
     WAKE,
     CallConversation,
+    Decision,
     confirmation_speech,
     speakable,
     voice_query,
@@ -62,6 +63,8 @@ logger = logging.getLogger(__name__)
 # one-minute poll rings at most a minute later and halves the Google calls.
 _CALENDAR_POLL_SECONDS = 60
 _CONFIRM_ANSWER_SECONDS = 30
+# How long to wait for the rest of a request the user paused in.
+_REST_OF_REQUEST_SECONDS = 8
 # An approval waits for the reply spoken so far; it gives up (and denies) only
 # when the speaker made no progress for this long.
 _CONFIRM_STALL_SECONDS = 30
@@ -206,15 +209,19 @@ def _snowflake(value: str, name: str) -> int:
         ) from None
 
 
+@dataclass(frozen=True)
+class _Utterance:
+    wav: bytes
+    began: float  # monotonic
+    ended: float
+
+
 @dataclass
 class _Call:
     conversation: CallConversation
     segmenter: UtteranceSegmenter
     vc: Any = None
-    # (wav, monotonic time the speech began)
-    utterances: "asyncio.Queue[tuple[bytes, float]]" = field(
-        default_factory=asyncio.Queue
-    )
+    utterances: "asyncio.Queue[_Utterance]" = field(default_factory=asyncio.Queue)
     user_joined: asyncio.Event = field(default_factory=asyncio.Event)
     ended: asyncio.Event = field(default_factory=asyncio.Event)
     speak_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -252,7 +259,9 @@ class _Call:
         next one cannot start before that, so ``speech_started_at`` is this
         utterance's start.
         """
-        self.utterances.put_nowait((wav, self.speech_started_at))
+        self.utterances.put_nowait(
+            _Utterance(wav, self.speech_started_at, time.monotonic())
+        )
 
     def pause_for_user(self) -> None:
         """The user started talking over Jarvis: hold the reply."""
@@ -463,7 +472,7 @@ class DiscordVoiceBridge:
 
     async def _next_utterance(
         self, call: _Call, timeout: float
-    ) -> Optional[tuple[bytes, float]]:
+    ) -> Optional[_Utterance]:
         getter = asyncio.ensure_future(call.utterances.get())
         ender = asyncio.ensure_future(call.ended.wait())
         done, pending = await asyncio.wait(
@@ -472,6 +481,28 @@ class DiscordVoiceBridge:
         for task in pending:
             task.cancel()
         return getter.result() if getter in done else None
+
+    async def _rest_of_request(
+        self, call: _Call, decision: Decision, said: _Utterance
+    ) -> Decision:
+        """Add what the user says next if they are already talking again.
+
+        A pause longer than the segmenter's ends the utterance, so "Jarvis, can
+        you search if... schools are open" arrives in two parts. Speech that
+        began while the first part was transcribed is the rest of it. Costs
+        nothing when the user is quiet.
+        """
+        deadline = time.monotonic() + _REST_OF_REQUEST_SECONDS
+        while decision.kind in (WAKE, COMMAND) and call.speech_started_at > said.ended:
+            left = deadline - time.monotonic()
+            more = await self._next_utterance(call, left) if left > 0 else None
+            if more is None:
+                break
+            heard = await asyncio.to_thread(self._transcribe, more.wav)
+            logger.info("Heard the rest: %r", heard)
+            decision = call.conversation.add(decision, heard)
+            said = more
+        return decision
 
     async def _converse(self, call: _Call) -> None:
         started = time.monotonic()
@@ -492,7 +523,7 @@ class DiscordVoiceBridge:
                     call, "I'll hang up now. Join the channel again if you need me."
                 )
                 return
-            wav, began = utterance
+            wav, began = utterance.wav, utterance.began
             speech_ended = time.monotonic()
             heard = await asyncio.to_thread(self._transcribe, wav)
             logger.info("Heard (STT %.2fs): %r", time.monotonic() - speech_ended, heard)
@@ -515,6 +546,10 @@ class DiscordVoiceBridge:
                 call.resume()
                 continue
             call.stop_speaking()
+            if not call.busy:  # else the next words may answer a question
+                decision = await self._rest_of_request(call, decision, utterance)
+                if call.ended.is_set():
+                    return
             if decision.kind == WAKE:
                 await self._say(call, "Yes?")
                 call.conversation.open_follow_up(time.monotonic())

@@ -292,6 +292,34 @@ def test_segmenter_ends_utterance_after_silence_by_time():
     assert wav and wav.startswith(b"RIFF")
 
 
+def _frame_levels(wav):
+    pcm = np.frombuffer(wav[44:], "<i2")
+    return [int(pcm[i]) for i in range(0, len(pcm), 320)]
+
+
+def test_segmenter_keeps_the_quiet_start_of_a_word():
+    """The soft "J" stays below the threshold; without it "Jarvis" is misheard."""
+    seg = UtteranceSegmenter()
+    t = 0.0
+    for level in [100] * 50 + [300] * 5 + [3000] * 25:
+        seg.feed(_pcm(level), t)
+        t += 0.02
+    levels = _frame_levels(seg.poll(t + 1.0))
+    assert levels[-30:] == [300] * 5 + [3000] * 25
+    assert 5 < levels.count(100) + 5 <= 25  # a short lead-in, not all of it
+
+
+def test_segmenter_drops_a_stale_lead_in():
+    """Discord sends nothing in silence, so old frames may be minutes old."""
+    seg = UtteranceSegmenter()
+    seg.feed(_pcm(300), 0.0)
+    t = 60.0
+    for _ in range(25):
+        seg.feed(_pcm(3000), t)
+        t += 0.02
+    assert _frame_levels(seg.poll(t + 1.0)) == [3000] * 25
+
+
 def test_segmenter_ignores_clicks_and_caps_length():
     seg = UtteranceSegmenter(max_seconds=1.0)
     seg.feed(_pcm(3000), 0.0)
@@ -361,6 +389,40 @@ def test_wake_word_rules():
     assert conv.decide("hello", 30).kind == IGNORE  # window expired
     assert conv.decide("Jarvis, goodbye", 31).kind == HANG_UP
     assert conv.decide("Jarvis stop", 32).kind == HUSH
+
+
+@pytest.mark.parametrize(
+    "heard, command",
+    [  # all but the last are mishearings from real calls
+        ("Darvish? Anything I should know?", "Anything I should know?"),
+        ("Darvis, what about Monday?", "what about Monday?"),
+        ("Darv is yes.", "yes."),
+        ("Hey Jardis, play music", "play music"),
+    ],
+)
+def test_misheard_wake_word_still_counts(heard, command):
+    decision = CallConversation("Jarvis").decide(heard, now=100.0)
+    assert (decision.kind, decision.text) == (COMMAND, command)
+
+
+@pytest.mark.parametrize(
+    "heard",
+    [
+        "Davis called me",
+        "Paris is nice",
+        "Travis, come here",
+        "The harvest is in",
+        "service was bad",
+        "Yes.",
+        "I asked Darvis yesterday",
+    ],
+)
+def test_other_words_are_not_the_wake_word(heard):
+    assert CallConversation("Jarvis").decide(heard, now=100.0).kind == IGNORE
+
+
+def test_short_wake_words_must_match_exactly():
+    assert CallConversation("Max").decide("Mac, hello", now=100.0).kind == IGNORE
 
 
 def test_follow_up_after_reply_needs_no_wake_word():
@@ -462,6 +524,60 @@ def test_converse_routes_utterances(monkeypatch):
     assert answered == ["email Maria"]
     # Chatter resumed the paused reply; the wake word stopped it.
     assert call.vc.stops >= 1
+
+
+def _converse_in_parts(monkeypatch, first, rest):
+    """Say ``first``, pause, and carry on with ``rest`` while it is transcribed."""
+    b, call, said, answered = _bridge(monkeypatch, [])
+    loop = None
+
+    def transcribe(wav):
+        if wav == b"first":
+            loop.call_soon_threadsafe(call.user_started_speaking)
+            loop.call_later(0.1, call.hear, b"rest")
+            return first
+        return rest
+
+    monkeypatch.setattr(b, "_transcribe", transcribe, raising=False)
+
+    async def run():
+        nonlocal loop
+        loop = asyncio.get_running_loop()
+        call.user_started_speaking()
+        call.hear(b"first")
+        task = asyncio.create_task(b._converse(call))
+        await asyncio.sleep(0.4)
+        call.ended.set()
+        await asyncio.wait_for(task, 5)
+
+    asyncio.run(run())
+    return said, answered
+
+
+def test_request_with_a_pause_in_it_stays_one_request(monkeypatch):
+    """From a real call: the second half was dropped, the first one answered."""
+    said, answered = _converse_in_parts(
+        monkeypatch, "Jarvis Can you search if", "in Greece, schools are open"
+    )
+    assert answered == ["Can you search if in Greece, schools are open"]
+    assert said == []
+
+
+def test_no_yes_over_a_user_who_is_already_talking(monkeypatch):
+    said, answered = _converse_in_parts(monkeypatch, "Jarvis", "play some music")
+    assert answered == ["play some music"] and said == []
+
+
+def test_taking_a_request_back_wins_over_its_first_half(monkeypatch):
+    said, answered = _converse_in_parts(
+        monkeypatch, "Jarvis, email Maria", "Jarvis, goodbye"
+    )
+    assert answered == [] and said == ["Goodbye."]
+
+
+def test_noise_after_a_request_does_not_change_it(monkeypatch):
+    _, answered = _converse_in_parts(monkeypatch, "Jarvis, email Maria", "")
+    assert answered == ["email Maria"]
 
 
 def test_converse_routes_answer_to_pending_confirmation(monkeypatch):

@@ -46,7 +46,11 @@ _SHORT_MARGIN_FRAMES = 200  # 2 s of padding after the speech
 _FULL_WINDOW_FRAMES = 3000
 # A cut window mangles some one-word clips ("Yes." -> "Iege", "Jarvis" ->
 # "Java's"). Those score under -0.5; words it gets right mostly score above.
+# In 10 s even right words often scored lower, and the second pass made a third
+# of all call turns wait 3 s more. 15 s costs 0.45 s more than 10 s and is
+# nearly as sure as 30 s.
 _FEW_WORDS_FRAMES = 200  # 2 s of speech
+_FEW_WORDS_WINDOW = 1500  # 15 s
 _FEW_WORDS_LOG_PROB = -0.5
 _LOG_PROB_THRESHOLD = -1.0  # faster-whisper's defaults for a retry
 _COMPRESSION_RATIO_THRESHOLD = 2.4
@@ -86,6 +90,8 @@ def _short_window_frames(speech_frames: int) -> Optional[int]:
     """Encoder window for ``speech_frames`` of speech; ``None`` = use 30 s."""
     if speech_frames > _SHORT_MAX_FRAMES:
         return None
+    if speech_frames < _FEW_WORDS_FRAMES:
+        return _FEW_WORDS_WINDOW
     return min(
         max(speech_frames + _SHORT_MARGIN_FRAMES, _SHORT_MIN_WINDOW),
         _FULL_WINDOW_FRAMES,
